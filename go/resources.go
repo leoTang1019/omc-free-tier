@@ -17,7 +17,7 @@ const automationJSPath = resourcePrefix + "/automation.js"
 // publicAssetBaseURL is the published location of the same artwork the resource
 // routes serve. OAuth entry logos use it because a panel reads a plugin logo as a
 // document, and the store manifests are URLs too.
-const publicAssetBaseURL = "https://raw.githubusercontent.com/omc-community/omc-free-tier/refs/heads/main/assets/"
+const publicAssetBaseURL = "https://raw.githubusercontent.com/leoTang1019/omc-free-tier/refs/heads/main/assets/"
 
 // pluginLogo is the plugin's own face in a store: the OMC sticker that pairs the
 // WorkBuddy mark with the plugin badge. It is not a provider mark, so it never stands

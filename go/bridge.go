@@ -1,6 +1,6 @@
 package main
 
-import "github.com/omc-community/omc-free-tier/internal/opencodezen"
+import "github.com/leoTang1019/omc-free-tier/internal/opencodezen"
 
 func init() {
 	opencodezen.Init(opencodezen.HostBridge{

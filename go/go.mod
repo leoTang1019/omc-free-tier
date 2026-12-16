@@ -1,4 +1,4 @@
-module github.com/omc-community/omc-free-tier
+module github.com/leoTang1019/omc-free-tier
 
 go 1.27.1
 

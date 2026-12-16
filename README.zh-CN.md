@@ -20,8 +20,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/omc-community/omc-free-tier/releases"><img src="https://img.shields.io/github/v/release/omc-community/omc-free-tier?label=release" alt="Release"></a>
-  <a href="https://github.com/omc-community/omc-free-tier/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/omc-community/omc-free-tier/build.yml?label=CI" alt="CI"></a>
+  <a href="https://github.com/leoTang1019/omc-free-tier/releases"><img src="https://img.shields.io/github/v/release/leoTang1019/omc-free-tier?label=release" alt="Release"></a>
+  <a href="https://github.com/leoTang1019/omc-free-tier/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/leoTang1019/omc-free-tier/build.yml?label=CI" alt="CI"></a>
   <img src="https://img.shields.io/badge/CLIProxyAPI-v8+-4f46e5" alt="CLIProxyAPI v8+">
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license">
 </p>

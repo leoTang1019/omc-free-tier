@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/omc-community/omc-free-tier/automation"
+	"github.com/leoTang1019/omc-free-tier/automation"
 )
 
 const (

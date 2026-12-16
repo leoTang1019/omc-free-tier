@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/omc-community/omc-free-tier/internal/opencodezen"
+	"github.com/leoTang1019/omc-free-tier/internal/opencodezen"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
@@ -91,7 +91,7 @@ func registration() any {
 			Name:             "OMC Free Tier",
 			Version:          pluginVersion,
 			Author:           "Nolan Teh",
-			GitHubRepository: "https://github.com/omc-community/omc-free-tier",
+			GitHubRepository: "https://github.com/leoTang1019/omc-free-tier",
 			Logo:             resourceAssetURL(pluginLogo),
 			ConfigFields: []pluginapi.ConfigField{
 				{Name: "site", Type: pluginapi.ConfigFieldTypeEnum, Default: siteWorkBuddy, EnumValues: []string{siteWorkBuddy, siteWorkBuddyAI}, Description: "WorkBuddy fallback build for a login request that names no entry: workbuddy (default, China build) or workbuddy-ai (international build). The panel's WorkBuddy / WorkBuddy AI entries pick their own build and do not read this."},

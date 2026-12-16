@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/omc-community/omc-free-tier/automation"
+	"github.com/leoTang1019/omc-free-tier/automation"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 

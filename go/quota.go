@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/omc-community/omc-free-tier/internal/opencodezen"
+	"github.com/leoTang1019/omc-free-tier/internal/opencodezen"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
