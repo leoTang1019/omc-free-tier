@@ -43,7 +43,20 @@ plugins:
       # priority and no other provider serves the model.
       exclude_models: []
       # exclude_models: [gpt-6-luna, gemini-3.8-flash]
+      # Optional server-side automation (off by default). See docs/AUTOMATION.md.
+      automation:
+        enabled: false
+        timezone: Asia/Shanghai
+        # providers:
+        #   workbuddy:
+        #     jobs:
+        #       checkin: {enabled: true, at: "08:40,20:40"}
+        #       tasks:   {enabled: true, at: "09:10"}
+        #       growth:  {enabled: true, at: "09:40"}
 ```
+
+The optional automation scheduler (check-in, task-center claiming, growth rewards, and
+the management API) is documented in [AUTOMATION.md](AUTOMATION.md).
 
 Use CPA's plugin store to install `omc-workbuddy-oauth`, or call:
 

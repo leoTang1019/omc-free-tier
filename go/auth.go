@@ -525,12 +525,38 @@ type refreshFlight struct {
 var refreshMu sync.Mutex
 var refreshFlights = map[string]*refreshFlight{}
 
+// spentRefreshTokens remembers, per credential, which refresh tokens this
+// process has already rotated and what pair they rotated to. A foreground host
+// refresh can race a background automation refresh and arrive with the
+// already-spent token in its request snapshot. Returning the rotated pair
+// instead of replaying the old token protects the account from WorkBuddy's
+// refresh-token replay refusal (which invalidates the whole token chain).
+var spentRefreshTokens = map[string]map[string]credential{}
+
+const maxSpentTokensPerCredential = 8
+
+func clearRefreshReplayCache() {
+	refreshMu.Lock()
+	spentRefreshTokens = map[string]map[string]credential{}
+	refreshMu.Unlock()
+}
+
 func renewToken(authID string, sender httpSender, spec siteSpec, c credential) (credential, error) {
 	key := authID
 	if key == "" {
 		key = c.Site + "\x00" + c.UID
 	}
 	refreshMu.Lock()
+	// A refresh token that was already rotated by this process must never be
+	// sent upstream again. Reuse the rotated pair while its access token is
+	// valid, otherwise renew with the newer refresh token.
+	if spent := spentRefreshTokens[key][strings.TrimSpace(c.Refresh)]; strings.TrimSpace(c.Refresh) != "" && spent.Refresh != "" {
+		if spent.Expires == 0 || time.Now().UnixMilli() < spent.Expires {
+			refreshMu.Unlock()
+			return spent, nil
+		}
+		c = spent
+	}
 	if flight := refreshFlights[key]; flight != nil {
 		refreshMu.Unlock()
 		<-flight.done
@@ -540,6 +566,12 @@ func renewToken(authID string, sender httpSender, spec siteSpec, c credential) (
 			}
 			return flight.result, nil
 		}
+		refreshMu.Lock()
+		if spent := spentRefreshTokens[key][strings.TrimSpace(c.Refresh)]; strings.TrimSpace(c.Refresh) != "" && spent.Refresh != "" {
+			refreshMu.Unlock()
+			return spent, nil
+		}
+		refreshMu.Unlock()
 		// The saved pair changed while we waited; ask with the caller's own.
 		return renewOnce(sender, spec, c)
 	}
@@ -550,6 +582,15 @@ func renewToken(authID string, sender httpSender, spec siteSpec, c credential) (
 	flight.result, flight.err = renewOnce(sender, spec, c)
 	refreshMu.Lock()
 	delete(refreshFlights, key)
+	if flight.err == nil && c.Refresh != "" && flight.result.Refresh != c.Refresh {
+		if spentRefreshTokens[key] == nil {
+			spentRefreshTokens[key] = map[string]credential{}
+		}
+		if len(spentRefreshTokens[key]) >= maxSpentTokensPerCredential {
+			spentRefreshTokens[key] = map[string]credential{}
+		}
+		spentRefreshTokens[key][c.Refresh] = flight.result
+	}
 	refreshMu.Unlock()
 	close(flight.done)
 	if flight.err != nil {

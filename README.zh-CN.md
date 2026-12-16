@@ -94,6 +94,10 @@ OAuth 发起和轮询使用 CPA 原生受认证管理 API。公共插件资源�
   列表中隐藏一小时，而不是继续上架并反复被拒。
 - 按凭证的并发控制。
 - 导入已有的 `"type": "workbuddy"` 凭证文件。
+- 可选的云服务器端自动化（默认关闭）：按凭证定时执行 WorkBuddy 每日签到、任务中心自动
+  接单与领取已完成奖励、成长中心福利（Buddy 旅行、礼包/补偿、补签、连登兑换、抽奖），
+  支持多账号、启动补跑、失败退避和与宿主共享单飞的 refresh token 轮换，全程不需要桌面端。
+  通用自动化引擎还可扩展其它厂商的免费服务。详见 [docs/AUTOMATION.md](docs/AUTOMATION.md)。
 - 错误映射保留各自状态：登录过期、无权限、频率限制、渠道拒绝不会被折叠成笼统的上游失败。
   频率限制的报文会写明额度何时恢复（`… 2026-11-02 19:17:02 UTC+8`），该时刻作为冷却
   时间交给 CPA，被限的模型因此会休息到 WorkBuddy 自己给出的恢复时刻。
@@ -127,6 +131,7 @@ plugins:
 | `max_concurrency` | integer | `3` | 每凭证 1–100 个并发请求 |
 | `app_version` | string | `5.9.3` | 客户端 `User-Agent` 声称的 WorkBuddy 桌面版本 |
 | `cli_version` | string | `2.165.0` | 客户端 `User-Agent` 声称的 WorkBuddy CLI 版本 |
+| `automation` | object | 关闭 | 云服务器端自动签到 / 任务中心 / 成长中心与多厂商扩展配置；见 [docs/AUTOMATION.md](docs/AUTOMATION.md) |
 
 WorkBuddy 会拒绝 `User-Agent` 不以 `WorkBuddy/<version>` 开头的对话（错误 `10085`），
 因此两个版本号属于配置而不是常量：厂商升级构建不需要新版本发布。

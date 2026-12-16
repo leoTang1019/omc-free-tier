@@ -10,7 +10,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-var pluginVersion = "0.1.15"
+var pluginVersion = "0.2.0"
 
 type rpcAuthStart struct {
 	pluginapi.AuthLoginStartRequest
@@ -78,6 +78,7 @@ func registration() any {
 				{Name: "app_version", Type: pluginapi.ConfigFieldTypeString, Default: defaultAppVersion, Description: "WorkBuddy desktop version the client claims in its User-Agent (default 5.9.3). WorkBuddy refuses a chat that does not name a WorkBuddy client."},
 				{Name: "cli_version", Type: pluginapi.ConfigFieldTypeString, Default: defaultCLIVersion, Description: "WorkBuddy CLI version the client claims in its User-Agent (default 2.165.0)."},
 				{Name: "exclude_models", Type: pluginapi.ConfigFieldTypeArray, Default: []string{}, Description: "Model ids this plugin never advertises. WorkBuddy's product config lists models an account's plan does not include, and that is only learned by being refused; naming them here keeps CPA from routing those models to this credential in the first place. A refused model is otherwise hidden on its own for twelve hours."},
+				{Name: "automation", Type: pluginapi.ConfigFieldTypeObject, Default: automationConfigFieldDefault(), Description: "Server-side free-service automation. When enabled, each credential runs scheduled check-in, task-center acceptance/claiming, and growth-center jobs without a desktop client. Schedules are evaluated in automation.timezone (default Asia/Shanghai); state is stored under the CPA auth directory unless automation.state_dir is set."},
 			},
 		},
 		"capabilities": map[string]any{
@@ -107,6 +108,7 @@ func handleMethod(method string, raw []byte) (any, error) {
 		}
 		return registration(), nil
 	case "plugin.quiesce", "plugin.shutdown":
+		stopAutomationEngine()
 		return map[string]any{}, nil
 	case "auth.identifier":
 		// entries is schema 10; identifiers alone keep older hosts working.
@@ -167,16 +169,25 @@ func handleMethod(method string, raw []byte) (any, error) {
 		}
 		return v, nil
 	case "management.register":
-		return map[string]any{"resources": []map[string]any{
-			{"path": "/" + pluginLogo, "menu": "", "description": "Plugin sticker mark: the plugin's face in a store."},
-			{"path": "/" + workbuddyMark, "menu": "", "description": "WorkBuddy mark for the China build's sign-in entry."},
-			{"path": "/" + aiLogo, "menu": "", "description": "CodeBuddy mark for the WorkBuddy AI sign-in entry."},
-			{"path": "/omc.json", "menu": "", "description": "Public, optional OMC plugin declaration."},
-		}}, nil
+		return map[string]any{
+			"routes": []map[string]any{
+				{"method": "GET", "path": "/plugins/" + pluginStoreID + "/automation", "description": "Automation scheduler status, schedules, and last run results."},
+				{"method": "POST", "path": "/plugins/" + pluginStoreID + "/automation/run", "description": "Run a provider/job/account automation manually."},
+			},
+			"resources": []map[string]any{
+				{"path": "/" + pluginLogo, "menu": "", "description": "Plugin sticker mark: the plugin's face in a store."},
+				{"path": "/" + workbuddyMark, "menu": "", "description": "WorkBuddy mark for the China build's sign-in entry."},
+				{"path": "/" + aiLogo, "menu": "", "description": "CodeBuddy mark for the WorkBuddy AI sign-in entry."},
+				{"path": "/omc.json", "menu": "", "description": "Public, optional OMC plugin declaration."},
+			},
+		}, nil
 	case "management.handle":
 		var r rpcManagement
 		if err := unmarshal(raw, &r); err != nil {
 			return nil, err
+		}
+		if isAutomationManagementPath(r.Path) {
+			return handleAutomationManagement(r.ManagementRequest)
 		}
 		return handleManagementResource(r.ManagementRequest)
 	case "model.static":
@@ -236,8 +247,12 @@ func setAuthDir(dir string) {
 		return
 	}
 	authDirState.Lock()
+	changed := authDirState.dir != dir
 	authDirState.dir = dir
 	authDirState.Unlock()
+	if changed {
+		automationOnAuthDir(dir)
+	}
 }
 
 func knownAuthDir() string {

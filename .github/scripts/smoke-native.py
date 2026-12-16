@@ -108,8 +108,14 @@ def smoke(library, version, descriptor):
                 raise ValueError(f"native {method} must stay on the workbuddy provider key")
         management = rpc("management.register", {})
         resources = management["resources"]
-        if [entry["path"] for entry in resources] != ["/logo.png", "/workbuddy.svg", "/codebuddy-color.svg", "/omc.json"] or any(entry["menu"] for entry in resources) or management.get("routes"):
+        if [entry["path"] for entry in resources] != ["/logo.png", "/workbuddy.svg", "/codebuddy-color.svg", "/omc.json"] or any(entry["menu"] for entry in resources):
             raise ValueError("native public resources must be exactly four passive assets with no menu")
+        routes = management.get("routes") or []
+        if [(route.get("method"), route.get("path")) for route in routes] != [
+            ("GET", f"/plugins/{PLUGIN_ID}/automation"),
+            ("POST", f"/plugins/{PLUGIN_ID}/automation/run"),
+        ] or any(route.get("menu") for route in routes):
+            raise ValueError("native authenticated management routes must declare automation status and run endpoints")
         prefix = f"/v0/resource/plugins/{PLUGIN_ID}"
         assets = {name: ((ROOT / "go" / "assets" / name).read_bytes(), content_type) for name, content_type in ASSETS}
         assets["omc.json"] = (descriptor, "application/json; charset=utf-8")

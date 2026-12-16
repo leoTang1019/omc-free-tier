@@ -30,6 +30,25 @@ sources:
   `/billing/meter/get-enterprise-user-usage` for a team account, and the UTC+8
   timestamps each sends.
 
+## Free-service automation protocol references
+
+The optional server-side automation jobs were implemented independently in Go,
+without copying code, after comparing the observed WorkBuddy endpoints and
+behaviour documented by these MIT-licensed community projects:
+
+- `88lin/workbuddy-auto-signin` — check-in status/claim flow, growth-center task
+  acceptance and claiming, travel, gift/compensation, streak redemption, makeup
+  card, and lottery endpoints (no fabricated events).
+- `L0NE-6/WorkBuddy-Daily` — billing domain routing, growth task/claim shapes,
+  travel/streak/makeup/lottery payloads, and multi-account server operation.
+- `linguo2625469/workbuddy2api-panel` — chat/billing/web domain split, channel
+  headers for desktop/miniprogram/web tasks, and single-flight refresh-token
+  rotation safety.
+
+The automation framework itself (`go/automation/`) is original code designed in
+this project to host WorkBuddy and future vendor integrations behind one
+scheduler, credential bridge, persistence layer and management API.
+
 WorkBuddy, CodeBuddy and their marks belong to their owner. This project is not
 affiliated with or endorsed by them.
 

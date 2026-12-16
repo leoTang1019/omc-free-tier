@@ -108,6 +108,12 @@ not available: the plugin runs inside CPA on a server and reads no client files.
   and refused again.
 - Per-credential concurrency control.
 - Import of existing `"type": "workbuddy"` auth files.
+- Optional server-side automation (off by default): scheduled WorkBuddy daily check-in,
+  task-center acceptance and reward claiming, and growth-center rewards (Buddy travel,
+  gift/compensation, makeup card, streak redemption, lottery) for every credential, with
+  multi-account support, startup catch-up, retry backoff and single-flight token rotation
+  shared with the host — no desktop client required. The provider-agnostic engine is ready
+  for other vendors' free services. See [docs/AUTOMATION.md](docs/AUTOMATION.md).
 - Error mapping that keeps a lapsed sign-in, an entitlement, a rate limit and an
   unapproved-channel refusal on their own status codes instead of folding them into
   a generic upstream failure. A rate limit's message names when the allowance comes
@@ -145,6 +151,7 @@ Releases are created by GitHub Actions whenever a `v*` tag is pushed.
 | `max_concurrency` | integer | `3` | 1–100 requests per credential |
 | `app_version` | string | `5.9.3` | WorkBuddy desktop version the client claims in its `User-Agent` |
 | `cli_version` | string | `2.165.0` | WorkBuddy CLI version the client claims |
+| `automation` | object | disabled | Server-side check-in / task-center / growth automation and multi-vendor extension config; see [docs/AUTOMATION.md](docs/AUTOMATION.md) |
 
 WorkBuddy refuses a chat whose `User-Agent` does not start `WorkBuddy/<version>`
 (error `10085`), so the two version fields are configuration rather than constants:

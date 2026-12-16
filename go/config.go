@@ -2,9 +2,12 @@ package main
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/omc-community/omc-workbuddy-oauth/automation"
 	"gopkg.in/yaml.v3"
 )
 
@@ -32,6 +35,203 @@ type config struct {
 	// of the list from the first request, so CPA never routes one to this
 	// credential.
 	ExcludeModels []string `yaml:"exclude_models"`
+	// Automation configures the recurring free-service automation engine.
+	Automation automationYAMLConfig `yaml:"automation"`
+	// automationResolved is the validated engine configuration derived from
+	// Automation during configure(). It is never read from YAML directly.
+	automationResolved automation.Config `yaml:"-"`
+}
+
+type automationStringList []string
+
+func (s *automationStringList) UnmarshalYAML(value *yaml.Node) error {
+	switch value.Kind {
+	case yaml.ScalarNode:
+		*s = automationStringList{value.Value}
+		return nil
+	case yaml.SequenceNode:
+		var values []string
+		if err := value.Decode(&values); err != nil {
+			return err
+		}
+		*s = automationStringList(values)
+		return nil
+	default:
+		return fmt.Errorf("automation schedule time must be a string or a list of strings")
+	}
+}
+
+type automationJobYAML struct {
+	Enabled  *bool                `yaml:"enabled"`
+	At       automationStringList `yaml:"at"`
+	Interval string               `yaml:"interval"`
+}
+
+type automationProviderYAML struct {
+	Enabled *bool                        `yaml:"enabled"`
+	Jobs    map[string]automationJobYAML `yaml:"jobs"`
+}
+
+type automationYAMLConfig struct {
+	Enabled      bool                              `yaml:"enabled"`
+	Timezone     string                            `yaml:"timezone"`
+	RunOnStart   *bool                             `yaml:"run_on_start"`
+	AccountDelay string                            `yaml:"account_delay"`
+	StateDir     string                            `yaml:"state_dir"`
+	Providers    map[string]automationProviderYAML `yaml:"providers"`
+}
+
+var defaultAutomationJobs = map[string]automationJobYAML{
+	"checkin": {Enabled: boolPtr(true), At: automationStringList{"08:40,20:40"}},
+	"tasks":   {Enabled: boolPtr(true), At: automationStringList{"09:10"}},
+	"growth":  {Enabled: boolPtr(true), At: automationStringList{"09:40"}},
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+func validAutomationClock(raw string) bool {
+	for _, item := range strings.Split(raw, ",") {
+		s := strings.TrimSpace(item)
+		parts := strings.Split(s, ":")
+		if len(parts) != 2 || len(parts[1]) != 2 {
+			return false
+		}
+		h, errH := strconv.Atoi(parts[0])
+		m, errM := strconv.Atoi(parts[1])
+		if errH != nil || errM != nil || h < 0 || h > 23 || m < 0 || m > 59 {
+			return false
+		}
+	}
+	return true
+}
+
+func resolveAutomationConfig(raw automationYAMLConfig) (automation.Config, error) {
+	out := automation.Config{
+		Enabled:    raw.Enabled,
+		Timezone:   strings.TrimSpace(raw.Timezone),
+		RunOnStart: raw.RunOnStart == nil || *raw.RunOnStart,
+		StateDir:   strings.TrimSpace(raw.StateDir),
+		Providers:  map[string]automation.ProviderConfig{},
+	}
+	if out.Timezone == "" {
+		out.Timezone = "Asia/Shanghai"
+	}
+	if _, err := time.LoadLocation(out.Timezone); err != nil {
+		return out, fmt.Errorf("invalid workbuddy plugin configuration: automation.timezone %q is invalid", raw.Timezone)
+	}
+	delayRaw := strings.TrimSpace(raw.AccountDelay)
+	if delayRaw == "" {
+		delayRaw = "2s"
+	}
+	delay, err := time.ParseDuration(delayRaw)
+	if err != nil || delay < 0 || delay > time.Minute {
+		return out, fmt.Errorf("invalid workbuddy plugin configuration: automation.account_delay must be a duration between 0s and 1m")
+	}
+	out.AccountDelay = delay
+
+	convertJob := func(providerID, jobID string, src automationJobYAML, defaults *automationJobYAML) (automation.JobConfig, error) {
+		var cfg automation.JobConfig
+		enabled := true
+		if src.Enabled != nil {
+			enabled = *src.Enabled
+		} else if defaults != nil && defaults.Enabled != nil {
+			enabled = *defaults.Enabled
+		}
+		cfg.Enabled = boolPtr(enabled)
+		values := append([]string(nil), src.At...)
+		if len(values) == 0 && defaults != nil {
+			values = append([]string(nil), defaults.At...)
+		}
+		if len(values) > 0 {
+			for _, value := range values {
+				if strings.TrimSpace(value) == "" || !validAutomationClock(value) {
+					return cfg, fmt.Errorf("invalid workbuddy plugin configuration: automation.providers.%s.jobs.%s.at %q is invalid", providerID, jobID, value)
+				}
+			}
+			cfg.At = values
+		}
+		intervalRaw := strings.TrimSpace(src.Interval)
+		if intervalRaw == "" && defaults != nil {
+			intervalRaw = strings.TrimSpace(defaults.Interval)
+		}
+		if intervalRaw != "" {
+			interval, err := time.ParseDuration(intervalRaw)
+			if err != nil || interval <= 0 {
+				return cfg, fmt.Errorf("invalid workbuddy plugin configuration: automation.providers.%s.jobs.%s.interval %q is invalid", providerID, jobID, src.Interval)
+			}
+			cfg.Interval = interval
+		}
+		if len(cfg.At) == 0 && cfg.Interval == 0 {
+			return cfg, fmt.Errorf("invalid workbuddy plugin configuration: automation.providers.%s.jobs.%s needs at or interval", providerID, jobID)
+		}
+		return cfg, nil
+	}
+
+	// Resolve the built-in WorkBuddy provider first so partial overrides keep
+	// the shipped schedules for jobs that were not mentioned.
+	wbRaw := raw.Providers["workbuddy"]
+	wbCfg := automation.ProviderConfig{Enabled: boolPtr(true), Jobs: map[string]automation.JobConfig{}}
+	if wbRaw.Enabled != nil {
+		wbCfg.Enabled = boolPtr(*wbRaw.Enabled)
+	}
+	for jobID, defaultJob := range defaultAutomationJobs {
+		src := wbRaw.Jobs[jobID]
+		cfg, err := convertJob("workbuddy", jobID, src, &defaultJob)
+		if err != nil {
+			return out, err
+		}
+		wbCfg.Jobs[jobID] = cfg
+	}
+	for jobID := range wbRaw.Jobs {
+		if _, builtin := defaultAutomationJobs[jobID]; builtin {
+			continue
+		}
+		cfg, err := convertJob("workbuddy", jobID, wbRaw.Jobs[jobID], nil)
+		if err != nil {
+			return out, err
+		}
+		wbCfg.Jobs[jobID] = cfg
+	}
+	out.Providers["workbuddy"] = wbCfg
+
+	for providerID, providerRaw := range raw.Providers {
+		if providerID == "workbuddy" {
+			continue
+		}
+		pcfg := automation.ProviderConfig{Enabled: boolPtr(true), Jobs: map[string]automation.JobConfig{}}
+		if providerRaw.Enabled != nil {
+			pcfg.Enabled = boolPtr(*providerRaw.Enabled)
+		}
+		for jobID, jobRaw := range providerRaw.Jobs {
+			cfg, err := convertJob(providerID, jobID, jobRaw, nil)
+			if err != nil {
+				return out, err
+			}
+			pcfg.Jobs[jobID] = cfg
+		}
+		out.Providers[providerID] = pcfg
+	}
+	return out, nil
+}
+
+func automationConfigFieldDefault() map[string]any {
+	return map[string]any{
+		"enabled":       false,
+		"timezone":      "Asia/Shanghai",
+		"run_on_start":  true,
+		"account_delay": "2s",
+		"state_dir":     "",
+		"providers": map[string]any{
+			"workbuddy": map[string]any{
+				"enabled": true,
+				"jobs": map[string]any{
+					"checkin": map[string]any{"enabled": true, "at": "08:40,20:40"},
+					"tasks":   map[string]any{"enabled": true, "at": "09:10"},
+					"growth":  map[string]any{"enabled": true, "at": "09:40"},
+				},
+			},
+		},
+	}
 }
 
 var configMu sync.RWMutex
@@ -77,9 +277,15 @@ func configure(raw []byte) error {
 		return err
 	}
 	c.ExcludeModels = excluded
+	resolvedAutomation, err := resolveAutomationConfig(c.Automation)
+	if err != nil {
+		return err
+	}
+	c.automationResolved = resolvedAutomation
 	configMu.Lock()
 	currentConfig = c
 	configMu.Unlock()
+	applyAutomationConfig(resolvedAutomation)
 	return nil
 }
 

@@ -31,7 +31,7 @@ func TestRegistrationContract(t *testing.T) {
 	if meta.Logo != publicAssetBaseURL+pluginLogo {
 		t.Fatalf("logo = %q", meta.Logo)
 	}
-	if len(meta.ConfigFields) != 5 {
+	if len(meta.ConfigFields) != 6 {
 		t.Fatalf("config fields = %+v", meta.ConfigFields)
 	}
 	for _, field := range meta.ConfigFields {
@@ -40,13 +40,20 @@ func TestRegistrationContract(t *testing.T) {
 		}
 	}
 	var exclude *pluginapi.ConfigField
+	var automationField *pluginapi.ConfigField
 	for i := range meta.ConfigFields {
 		if meta.ConfigFields[i].Name == "exclude_models" {
 			exclude = &meta.ConfigFields[i]
 		}
+		if meta.ConfigFields[i].Name == "automation" {
+			automationField = &meta.ConfigFields[i]
+		}
 	}
 	if exclude == nil || exclude.Type != pluginapi.ConfigFieldTypeArray {
 		t.Fatalf("exclude_models field = %+v", exclude)
+	}
+	if automationField == nil || automationField.Type != pluginapi.ConfigFieldTypeObject {
+		t.Fatalf("automation field = %+v", automationField)
 	}
 	caps := reg["capabilities"].(map[string]any)
 	if caps["executor_input_formats"].([]string)[0] != "openai" || caps["executor_output_formats"].([]string)[0] != "openai" {

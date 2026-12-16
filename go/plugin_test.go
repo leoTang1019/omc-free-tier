@@ -73,6 +73,7 @@ func useTestAuthDir(t *testing.T, dir string) {
 // resetPluginState clears the caches one test's fixture would otherwise leak into
 // the next.
 func resetPluginState() {
+	clearRefreshReplayCache()
 	listingCache.Lock()
 	listingCache.entries = nil
 	listingCache.Unlock()
@@ -471,6 +472,34 @@ func TestRefreshSpendsOneTokenOnce(t *testing.T) {
 	wg.Wait()
 	if sender.count() != 1 {
 		t.Fatalf("refresh tokens spent %d times", sender.count())
+	}
+}
+
+func TestForegroundRefreshDoesNotReplaySpentToken(t *testing.T) {
+	resetPluginState()
+	sender := &fakeSender{reply: func(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
+		if req.Headers.Get("X-Refresh-Token") != "rt-old" {
+			t.Fatalf("spent refresh token replayed: %q", req.Headers.Get("X-Refresh-Token"))
+		}
+		return jsonReply(200, `{"code":0,"data":{"accessToken":"at-new","refreshToken":"rt-new","expiresIn":3600}}`), nil
+	}}
+	stale := testCredential(siteWorkBuddy)
+	first, err := refreshCredential(pluginapi.AuthRefreshRequest{AuthID: "workbuddy-replay.json", StorageJSON: stale}, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := refreshCredential(pluginapi.AuthRefreshRequest{AuthID: "workbuddy-replay.json", StorageJSON: stale}, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sender.count() != 1 {
+		t.Fatalf("spent refresh token was sent %d times", sender.count())
+	}
+	for i, resp := range []pluginapi.AuthRefreshResponse{first, second} {
+		got, err := readCredential(resp.Auth.StorageJSON)
+		if err != nil || got.Access != "at-new" || got.Refresh != "rt-new" {
+			t.Fatalf("response %d = %+v err=%v", i, got, err)
+		}
 	}
 }
 
