@@ -86,6 +86,9 @@ func (p *workbuddyAutomationProvider) Run(ctx context.Context, job automation.Jo
 	if !ok {
 		return automation.Result{}, errors.New("unsupported WorkBuddy build")
 	}
+	if providerDisabled(c.Site) {
+		return automation.Result{Status: automation.StatusSkipped, Summary: "WorkBuddy 已在控制台停用"}, nil
+	}
 	// The international build and enterprise accounts do not expose the
 	// personal check-in/growth system. Skip without touching upstream so the
 	// job is recorded as handled and does not hammer endpoints with 4xx calls.

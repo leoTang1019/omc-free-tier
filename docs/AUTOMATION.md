@@ -53,8 +53,20 @@ WorkBuddy，并预留了后续添加其它厂商免费服务（例如 Qoder、Tr
 
 ## 前端管理页面
 
-插件在 CPA 的「插件页面」侧边栏注册了 **WorkBuddy 自动化** 管理页
-（资源路径 `/v0/resource/plugins/omc-free-tier/automation`，样式与脚本同源提供）：
+插件在 CPA 的「插件页面」侧边栏注册了 **OMC Free Tier 控制台**
+（资源路径 `/v0/resource/plugins/omc-free-tier/automation`，样式与脚本同源提供）。
+控制台按多提供商组织为「概览 / 账号 / 模型 / 配置 / WorkBuddy 自动化」五个页签：
+
+- **概览**：展示各供应商启用状态、账号数、模型数与自动化摘要；可直接启用或停用
+  WorkBuddy、WorkBuddy AI、SenseNova、OpenCode Zen Free。
+- **账号**：统一列出、启停、刷新和删除各供应商凭证；WorkBuddy / WorkBuddy AI 和
+  OpenCode Zen Free 通过 OAuth 流程添加，SenseNova 支持多次提交不同 API Key 配置多个账号。
+- **模型**：按供应商查看已知模型目录，逐个或整家供应商启用/停用模型；修改写入
+  `disabled_models`（`provider:model`）或对应 `exclude_models`，经 CPA 热重载生效。
+- **配置**：编辑 WorkBuddy 并发与版本、SenseNova 并发与 Base URL、OpenCode Zen 并发与版本。
+- **WorkBuddy 自动化**：保留下述调度、手动运行、账号状态和执行记录功能。
+
+自动化页签的具体内容：
 
 - **概览**：调度运行状态、下次计划执行时间、托管账号数量、最近执行成功/跳过/失败统计。
 - **任务与调度**：启停自动调度、设置时区、账号间隔、启动补跑，编辑 `checkin` / `tasks` /

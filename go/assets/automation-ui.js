@@ -2,12 +2,65 @@
   "use strict";
 
   var MGMT = "/v0/management/plugins/omc-free-tier/automation";
+  var MODELS_PATH = "/v0/management/plugins/omc-free-tier/models";
+  var SENSENOVA_ACCOUNTS_PATH = "/v0/management/plugins/omc-free-tier/sensenova/accounts";
+  var CREDENTIALS_PATH = "/v8/management/credentials";
+  var CREDENTIAL_STATUS_PATH = "/v8/management/credentials/status";
+  var CREDENTIAL_REFRESH_PATH = "/v8/management/credentials/refresh";
+  var OAUTH_START_PATH = "/v8/management/oauth/auth-url";
+  var OAUTH_STATUS_PATH = "/v8/management/oauth/status";
+  var OAUTH_SESSION_PATH = "/v8/management/oauth/session";
   var CFG_PATH = "/v8/management/config/plugins/configs/omc-free-tier";
   var AUTOMATION_CFG_PATH = CFG_PATH + "/automation";
   var MANUAL_KEY_STORE = "omc-free-tier-automation-key";
   var PANEL_STORE_KEY = "cli-proxy-auth";
   var OBF_SEED = "cli-proxy-api-webui::secure-storage";
   var KEY_RE = /^[\x21-\x7E]+$/;
+
+  var PROVIDERS = {
+    "workbuddy": {
+      id: "workbuddy",
+      name: "WorkBuddy",
+      region: "中国版",
+      logo: "workbuddy.svg",
+      auth: "oauth",
+      authLabel: "OAuth 登录",
+      multi: true,
+      description: "中国版 OAuth 授权，支持添加多个账号，并可使用 WorkBuddy 云端自动化。"
+    },
+    "workbuddy-ai": {
+      id: "workbuddy-ai",
+      name: "WorkBuddy AI",
+      region: "国际版",
+      logo: "codebuddy-color.svg",
+      auth: "oauth",
+      authLabel: "OAuth 登录",
+      multi: true,
+      description: "国际版 OAuth 授权，支持添加多个账号；没有个人签到与成长体系。"
+    },
+    "sensenova": {
+      id: "sensenova",
+      name: "SenseNova",
+      region: "公测免费",
+      logo: "sensenova.png",
+      auth: "api_key",
+      authLabel: "API Key",
+      multi: true,
+      description: "使用 SenseNova API Key，支持配置多个 Key；每个不同 Key 保存为独立凭证。"
+    },
+    "opencode-zen-free": {
+      id: "opencode-zen-free",
+      name: "OpenCode Zen Free",
+      region: "免密公共凭证",
+      logo: "zen.png",
+      auth: "keyless",
+      authLabel: "免密凭证",
+      multi: false,
+      description: "免密公共凭证，只需添加一次；重复添加会替换现有公共凭证。"
+    }
+  };
+  var PROVIDER_ORDER = ["workbuddy", "workbuddy-ai", "sensenova", "opencode-zen-free"];
+  var TAB_NAMES = { overview: 1, accounts: 1, models: 1, settings: 1, automation: 1 };
 
   var JOB_META = {
     checkin: { index: "01", name: "每日签到", short: "签到" },
@@ -17,13 +70,30 @@
 
   var state = {
     key: "",
-    data: null,
+    activeTab: "overview",
     cfg: null,
+    autoCfg: null,
+    data: null,
     draft: null,
     dirty: false,
+    credentials: [],
+    modelCatalog: [],
+    settingsDraft: null,
+    settingsDirty: false,
+    modelDraft: null,
+    modelDirty: false,
+    accountFilter: "all",
+    modelFilter: "all",
+    modelSearch: "",
     busy: false,
     running: false,
     saving: false,
+    settingsSaving: false,
+    modelsSaving: false,
+    providerSaving: false,
+    accountBusy: false,
+    oauthBusy: false,
+    oauthFlow: null,
     lastUpdated: null,
     bannerTimer: null,
     refreshTimer: null,
@@ -73,6 +143,8 @@
 
   function clone(value) { return value === undefined ? undefined : JSON.parse(JSON.stringify(value)); }
   function delay(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+  function trim(value) { return String(value === undefined || value === null ? "" : value).trim(); }
+  function lower(value) { return trim(value).toLowerCase(); }
 
   // ---- management key reuse -------------------------------------------------
 
@@ -200,6 +272,10 @@
     return data;
   }
 
+  function patchPluginConfig(patch) {
+    return mgmtFetch(CFG_PATH, { method: "PATCH", body: JSON.stringify(patch) });
+  }
+
   // ---- UI helpers ----------------------------------------------------------
 
   function showBanner(kind, text, duration) {
@@ -274,6 +350,28 @@
     return el("span", { class: "badge " + meta.cls, text: meta.label });
   }
 
+  function providerMeta(id) {
+    return PROVIDERS[id] || { id: id, name: id, region: "", logo: "logo.png", auth: "oauth", authLabel: "凭证", multi: true, description: "" };
+  }
+
+  function resourceURL(name) {
+    try { return new URL(name, location.href).href; } catch (e) { return name; }
+  }
+
+  function fmtNumber(value) {
+    if (value === undefined || value === null || value === "") return "—";
+    var n = Number(value);
+    if (!isFinite(n)) return "—";
+    return n.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
+  }
+
+  function fmtContext(value) {
+    var n = Number(value || 0);
+    if (!isFinite(n) || n <= 0) return "";
+    if (n >= 1000000) return (Math.round(n / 10000) / 100) + "M ctx";
+    return Math.round(n / 1000) + "K ctx";
+  }
+
   function providerInfo(providerID) {
     var providers = (state.data && state.data.providers) || [];
     for (var i = 0; i < providers.length; i++) {
@@ -303,13 +401,6 @@
     return (meta && meta.short) || jobTitle(jobID);
   }
 
-  function fmtNumber(value) {
-    if (value === undefined || value === null || value === "") return "—";
-    var n = Number(value);
-    if (!isFinite(n)) return "—";
-    return n.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
-  }
-
   function scheduleText(job) {
     if (!job) return "未配置";
     var text = job.schedule || "";
@@ -317,10 +408,45 @@
     return "每日 " + text.split(",").join(" · ");
   }
 
-  // ---- load / drag / save --------------------------------------------------
+  // ---- configuration and drafts --------------------------------------------
+
+  function providerDisabledInCfg(id) {
+    var list = (state.cfg && state.cfg.disabled_providers) || [];
+    return list.indexOf(id) >= 0;
+  }
+
+  function providerEnabledInCfg(id) {
+    return !providerDisabledInCfg(id);
+  }
+
+  function providerExcludeKey(providerId) {
+    if (providerId === "workbuddy" || providerId === "workbuddy-ai") return "workbuddy";
+    if (providerId === "sensenova") return "sensenova";
+    if (providerId === "opencode-zen-free") return "opencode_zen";
+    return providerId;
+  }
+
+  function getExcludeList(cfg, providerId) {
+    if (!cfg) return [];
+    var key = providerExcludeKey(providerId);
+    var list = [];
+    if (key === "workbuddy") list = cfg.exclude_models || [];
+    else if (key === "sensenova") list = (cfg.sensenova && cfg.sensenova.exclude_models) || [];
+    else if (key === "opencode_zen") list = (cfg.opencode_zen && cfg.opencode_zen.exclude_models) || [];
+    return Array.isArray(list) ? list.map(lower).filter(Boolean) : [];
+  }
+
+  function modelDisabledInCfg(providerId, modelId) {
+    if (providerDisabledInCfg(providerId)) return true;
+    var id = lower(modelId);
+    if (!id) return false;
+    var disabled = ((state.cfg && state.cfg.disabled_models) || []).map(lower);
+    if (disabled.indexOf(providerId + ":" + id) >= 0) return true;
+    return getExcludeList(state.cfg, providerId).indexOf(id) >= 0;
+  }
 
   function initDraft() {
-    var cfg = state.cfg || {};
+    var cfg = state.autoCfg || {};
     var providersCfg = cfg.providers || {};
     var wbCfg = providersCfg.workbuddy || {};
     var jobsCfg = wbCfg.jobs || {};
@@ -348,12 +474,12 @@
   }
 
   function buildAutomationPayload() {
-    var base = state.cfg ? clone(state.cfg) : {};
+    var base = state.autoCfg ? clone(state.autoCfg) : {};
     base.enabled = !!state.draft.enabled;
     base.timezone = String(state.draft.timezone || "").trim();
     base.run_on_start = !!state.draft.run_on_start;
     base.account_delay = String(state.draft.account_delay || "").trim();
-    if (state.cfg && state.cfg.state_dir !== undefined) base.state_dir = state.cfg.state_dir;
+    if (state.autoCfg && state.autoCfg.state_dir !== undefined) base.state_dir = state.autoCfg.state_dir;
     base.providers = base.providers || {};
     var wb = base.providers.workbuddy || (base.providers.workbuddy = { enabled: true, jobs: {} });
     if (wb.enabled === undefined) wb.enabled = true;
@@ -393,27 +519,109 @@
     if (btn) btn.disabled = false;
   }
 
+  function initSettingsDraft() {
+    var cfg = state.cfg || {};
+    var sv = cfg.sensenova || {};
+    var oz = cfg.opencode_zen || {};
+    state.settingsDraft = {
+      workbuddy: {
+        site: cfg.site || "workbuddy",
+        max_concurrency: cfg.max_concurrency !== undefined && cfg.max_concurrency !== null ? cfg.max_concurrency : 3,
+        app_version: cfg.app_version || "5.9.3",
+        cli_version: cfg.cli_version || "2.165.0"
+      },
+      sensenova: {
+        max_concurrency: sv.max_concurrency !== undefined && sv.max_concurrency !== null ? sv.max_concurrency : 1,
+        base_url: sv.base_url || "https://token.sensenova.cn/v1"
+      },
+      opencode_zen: {
+        max_concurrency: oz.max_concurrency !== undefined && oz.max_concurrency !== null ? oz.max_concurrency : 2,
+        opencode_version: oz.opencode_version || "2.2.5"
+      }
+    };
+    state.settingsDirty = false;
+  }
+
+  function initModelDraft() {
+    var cfg = state.cfg || {};
+    state.modelDraft = {
+      disabledModels: ((cfg.disabled_models || []).map(lower).filter(Boolean)),
+      exclude: {
+        workbuddy: getExcludeList(cfg, "workbuddy"),
+        sensenova: getExcludeList(cfg, "sensenova"),
+        opencode_zen: getExcludeList(cfg, "opencode-zen-free")
+      }
+    };
+    state.modelDirty = false;
+  }
+
+  function hasDirtyState() {
+    return state.dirty || state.settingsDirty || state.modelDirty;
+  }
+
+  // ---- data loading --------------------------------------------------------
+
+  function credentialService(entry) {
+    if (!entry || typeof entry !== "object") return "";
+    var provider = lower(entry.provider || entry.type || "");
+    if (provider === "workbuddy") {
+      var site = lower(entry.oauth_provider || entry.site || "workbuddy");
+      if (site === "workbuddyai") site = "workbuddy-ai";
+      return site === "workbuddy-ai" ? "workbuddy-ai" : "workbuddy";
+    }
+    if (provider === "workbuddy-ai" || provider === "workbuddyai") return "workbuddy-ai";
+    if (provider === "sensenova") return "sensenova";
+    if (provider === "opencode-zen-free") return "opencode-zen-free";
+    return "";
+  }
+
+  function normalizeCredentials(doc) {
+    var files = doc && (doc.files || doc.credentials || doc.data);
+    if (!Array.isArray(files)) return [];
+    var out = [];
+    files.forEach(function (entry) {
+      if (!entry || typeof entry !== "object") return;
+      var service = credentialService(entry);
+      if (!service) return;
+      var copy = clone(entry);
+      copy.service = service;
+      out.push(copy);
+    });
+    out.sort(function (a, b) {
+      var ai = PROVIDER_ORDER.indexOf(a.service);
+      var bi = PROVIDER_ORDER.indexOf(b.service);
+      if (ai !== bi) return ai - bi;
+      return String(a.label || a.name || a.id || "").localeCompare(String(b.label || b.name || b.id || ""), "zh-CN");
+    });
+    return out;
+  }
+
   async function loadAll(options) {
     var opts = options || {};
     var silent = !!opts.silent;
     if (!activeKey()) { showGate(); return false; }
-    if (silent && state.dirty) return false;
+    if (silent && hasDirtyState()) return false;
     if (!silent) setBusy(true);
     var seq = ++state.requestSeq;
     try {
-      var status = await mgmtFetch(MGMT);
+      var credentialsDoc = await mgmtFetch(CREDENTIALS_PATH);
       if (seq !== state.requestSeq) return false;
-      state.data = status;
-      try {
-        var cfgDoc = await mgmtFetch(CFG_PATH);
-        if (seq !== state.requestSeq) return false;
-        state.cfg = cfgDoc && cfgDoc.automation ? cfgDoc.automation : null;
-      } catch (cfgErr) {
-        if (cfgErr instanceof AuthError) throw cfgErr;
-        state.cfg = null;
-      }
+      var cfgDoc = await mgmtFetch(CFG_PATH);
       if (seq !== state.requestSeq) return false;
-      if (!state.dirty || !silent) initDraft();
+      var autoStatus = await mgmtFetch(MGMT);
+      if (seq !== state.requestSeq) return false;
+      var modelsDoc = await mgmtFetch(MODELS_PATH);
+      if (seq !== state.requestSeq) return false;
+
+      state.credentials = normalizeCredentials(credentialsDoc);
+      state.cfg = cfgDoc && typeof cfgDoc === "object" ? cfgDoc : {};
+      state.autoCfg = state.cfg.automation && typeof state.cfg.automation === "object" ? state.cfg.automation : null;
+      state.data = autoStatus || null;
+      state.modelCatalog = (modelsDoc && Array.isArray(modelsDoc.providers)) ? modelsDoc.providers : [];
+
+      if (!state.dirty) initDraft();
+      if (!state.settingsDirty) initSettingsDraft();
+      if (!state.modelDirty) initModelDraft();
       state.lastUpdated = new Date();
       showContent();
       renderAll();
@@ -427,6 +635,24 @@
       return false;
     } finally {
       if (!silent) setBusy(false);
+    }
+  }
+
+  async function refreshCredentialsOnly() {
+    if (!activeKey()) { showGate(); return false; }
+    state.accountBusy = true;
+    setBusy(true);
+    try {
+      var doc = await mgmtFetch(CREDENTIALS_PATH);
+      state.credentials = normalizeCredentials(doc);
+      renderAll();
+      return true;
+    } catch (err) {
+      setBannerError(err);
+      return false;
+    } finally {
+      state.accountBusy = false;
+      setBusy(false);
     }
   }
 
@@ -453,9 +679,906 @@
     state.requestSeq++;
     state.key = "";
     state.data = null;
+    state.credentials = [];
+    state.modelCatalog = [];
+    state.dirty = false;
+    state.settingsDirty = false;
+    state.modelDirty = false;
+    state.draft = null;
+    state.settingsDraft = null;
+    state.modelDraft = null;
+    cancelOAuthFlow(true);
     forgetSessionKey();
     showGate(message || "管理密钥无效或已失效，请重新输入");
   }
+
+  // ---- tabs and overview ---------------------------------------------------
+
+  function selectTab(name) {
+    if (!TAB_NAMES[name]) name = "overview";
+    state.activeTab = name;
+    var buttons = document.querySelectorAll("#tabbar [data-tab]");
+    for (var i = 0; i < buttons.length; i++) {
+      var active = buttons[i].dataset.tab === name;
+      buttons[i].classList.toggle("active", active);
+      buttons[i].setAttribute("aria-selected", active ? "true" : "false");
+    }
+    var views = document.querySelectorAll(".tab-view[data-view]");
+    for (var j = 0; j < views.length; j++) views[j].hidden = views[j].dataset.view !== name;
+    try { history.replaceState(null, "", "#" + name); } catch (e) { /* ignore */ }
+  }
+
+  function renderTopPill() {
+    var pill = $("masterPill");
+    if (!pill) return;
+    if (!state.cfg) {
+      pill.className = "pill pill-muted";
+      pill.textContent = "正在读取";
+      return;
+    }
+    var enabledProviders = 0;
+    PROVIDER_ORDER.forEach(function (id) { if (providerEnabledInCfg(id)) enabledProviders++; });
+    pill.className = enabledProviders > 0 ? "pill pill-live" : "pill pill-off";
+    pill.textContent = enabledProviders + " 个服务启用 · " + state.credentials.length + " 个账号";
+  }
+
+  function renderTabCounts() {
+    var accountCount = $("tabAccountCount");
+    if (accountCount) accountCount.textContent = state.credentials.length ? String(state.credentials.length) : "";
+    var modelCount = $("tabModelCount");
+    if (modelCount) {
+      var total = 0;
+      var enabled = 0;
+      state.modelCatalog.forEach(function (provider) {
+        (provider.models || []).forEach(function (model) {
+          total++;
+          if (!modelDisabledInCfg(provider.id, model.id)) enabled++;
+        });
+      });
+      modelCount.textContent = total ? (enabled + "/" + total) : "";
+    }
+  }
+
+  function earliestAutomationNextRun(timezone) {
+    var earliest = null;
+    providerJobs("workbuddy").forEach(function (job) {
+      if (job.next_run) {
+        var d = new Date(job.next_run);
+        if (!isNaN(d.getTime()) && (!earliest || d < earliest)) earliest = d;
+      }
+    });
+    ((state.data && state.data.accounts) || []).forEach(function (account) {
+      if (account.provider !== "workbuddy") return;
+      Object.keys(account.jobs || {}).forEach(function (jobID) {
+        var item = account.jobs[jobID];
+        if (item && item.next_run) {
+          var d = new Date(item.next_run);
+          if (!isNaN(d.getTime()) && (!earliest || d < earliest)) earliest = d;
+        }
+      });
+    });
+    return earliest ? fmtDate(earliest.toISOString(), timezone) : "—";
+  }
+
+  function renderOverviewStats() {
+    var root = $("overviewStats");
+    clear(root);
+    if (!state.cfg) return;
+    var tz = (state.data && state.data.timezone) || "Asia/Shanghai";
+    var enabledProviders = 0;
+    PROVIDER_ORDER.forEach(function (id) { if (providerEnabledInCfg(id)) enabledProviders++; });
+    var disabledAccounts = state.credentials.filter(function (a) { return !!a.disabled; }).length;
+    var totalModels = 0;
+    var enabledModels = 0;
+    state.modelCatalog.forEach(function (provider) {
+      (provider.models || []).forEach(function (model) {
+        totalModels++;
+        if (!modelDisabledInCfg(provider.id, model.id)) enabledModels++;
+      });
+    });
+    var autoText = "未启用";
+    var autoSub = "WorkBuddy 云端自动化默认关闭";
+    if (state.data) {
+      autoText = state.data.enabled ? (state.data.loop_running ? "运行中" : "已开启") : "已关闭";
+      autoSub = state.data.enabled ? ("下次 " + earliestAutomationNextRun(tz)) : "可在自动化页开启";
+    }
+    var items = [
+      { label: "PROVIDERS", value: enabledProviders + " / " + PROVIDER_ORDER.length, mono: false, sub: "已启用服务 · 停用后保留账号与配置" },
+      { label: "ACCOUNTS", value: String(state.credentials.length), mono: true, sub: disabledAccounts ? (disabledAccounts + " 个已停用") : "全部账号可用" },
+      { label: "MODELS", value: enabledModels + " / " + totalModels, mono: true, sub: totalModels ? "已启用模型 / 已知模型" : "正在读取模型目录" },
+      { label: "AUTOMATION", value: autoText, mono: false, sub: autoSub }
+    ];
+    items.forEach(function (item) {
+      root.appendChild(el("article", { class: "stat" },
+        el("div", { class: "stat-label", text: item.label }),
+        el("div", { class: "stat-value " + (item.mono ? "mono" : ""), text: item.value }),
+        el("div", { class: "stat-sub", text: item.sub })
+      ));
+    });
+  }
+
+  function providerCatalog(id) {
+    for (var i = 0; i < state.modelCatalog.length; i++) {
+      if (state.modelCatalog[i].id === id) return state.modelCatalog[i];
+    }
+    return { id: id, name: providerMeta(id).name, enabled: providerEnabledInCfg(id), models: [] };
+  }
+
+  function renderProviderCards() {
+    var root = $("providerGrid");
+    clear(root);
+    if (!state.cfg) return;
+    PROVIDER_ORDER.forEach(function (id) {
+      var meta = providerMeta(id);
+      var enabled = providerEnabledInCfg(id);
+      var accounts = state.credentials.filter(function (entry) { return entry.service === id; });
+      var catalog = providerCatalog(id);
+      var models = catalog.models || [];
+      var enabledModels = models.filter(function (model) { return !modelDisabledInCfg(id, model.id); }).length;
+      var accountAction = el("button", {
+        class: "btn btn-ghost btn-sm", type: "button",
+        onclick: function () { state.accountFilter = id; renderAccountsTab(); selectTab("accounts"); }
+      }, el("span", { text: "管理账号" }));
+      var modelAction = el("button", {
+        class: "btn btn-ghost btn-sm", type: "button",
+        onclick: function () { state.modelFilter = id; renderModels(); selectTab("models"); }
+      }, el("span", { text: "管理模型" }));
+      var actions = [accountAction, modelAction];
+      if (id === "workbuddy") {
+        actions.push(el("button", {
+          class: "btn btn-ghost btn-sm", type: "button",
+          onclick: function () { selectTab("automation"); }
+        }, el("span", { text: "自动化" })));
+      }
+      var switchControl = makeSwitch(enabled, "启用或停用 " + meta.name, function (checked) {
+        toggleProvider(id, checked);
+      });
+      var card = el("article", { class: "provider-card" + (enabled ? "" : " disabled") },
+        el("div", { class: "provider-card-head" },
+          el("img", { class: "provider-logo", src: resourceURL(meta.logo), alt: "" }),
+          el("div", { class: "provider-switch-line" }, switchControl, el("span", { text: enabled ? "已启用" : "已停用" }))
+        ),
+        el("div", {},
+          el("div", { class: "provider-name", text: meta.name }),
+          el("div", { class: "provider-region", text: meta.region })
+        ),
+        el("p", { class: "provider-desc", text: meta.description }),
+        el("div", { class: "provider-meta" },
+          el("span", { class: "badge badge-none", text: meta.authLabel }),
+          el("span", { class: "badge badge-none", text: meta.multi ? "多账号" : "单凭证" }),
+          el("span", { class: "badge badge-none", text: accounts.length + " 个账号" }),
+          el("span", { class: "badge badge-none", text: enabledModels + "/" + models.length + " 个模型" })
+        ),
+        el("div", { class: "provider-actions" }, actions)
+      );
+      root.appendChild(card);
+    });
+  }
+
+  function renderOverviewAutomation() {
+    var root = $("overviewAutomation");
+    clear(root);
+    if (!state.data) {
+      root.appendChild(el("div", { class: "empty", text: "正在读取 WorkBuddy 自动化状态…" }));
+      return;
+    }
+    var tz = state.data.timezone || "Asia/Shanghai";
+    var accounts = (state.data.accounts || []).filter(function (a) { return a.provider === "workbuddy"; });
+    var runs = state.data.last_runs || [];
+    var latest = runs.length ? (runs[0].summary || runs[0].error || statusMeta(runs[0].status).label) : "尚无执行记录";
+    var items = [
+      { label: "STATUS", value: state.data.enabled ? (state.data.loop_running ? "调度运行中" : "已开启") : "自动调度已关闭", mono: false, sub: "WorkBuddy 签到 / 任务中心 / 成长福利" },
+      { label: "NEXT RUN", value: state.data.enabled ? earliestAutomationNextRun(tz) : "—", mono: true, sub: "时区 " + tz },
+      { label: "LAST RESULT", value: latest, mono: false, sub: accounts.length ? ("托管 " + accounts.length + " 个 WorkBuddy 账号") : "尚未检测到 WorkBuddy 凭证" }
+    ];
+    items.forEach(function (item) {
+      root.appendChild(el("div", { class: "mini-stat" },
+        el("div", { class: "label", text: item.label }),
+        el("div", { class: "value " + (item.mono ? "mono" : ""), text: item.value }),
+        el("div", { class: "sub", text: item.sub })
+      ));
+    });
+  }
+
+  function renderOverview() {
+    renderOverviewStats();
+    renderProviderCards();
+    renderOverviewAutomation();
+  }
+
+  async function toggleProvider(providerId, enabled) {
+    if (state.providerSaving || !state.cfg) return;
+    if (hasDirtyState()) {
+      renderOverview();
+      showBanner("warn", "请先保存或还原未保存的修改，再启停供应商");
+      return;
+    }
+    var meta = providerMeta(providerId);
+    var current = ((state.cfg.disabled_providers || []).slice()).filter(function (id) { return id !== providerId; });
+    if (!enabled) current.push(providerId);
+    current = PROVIDER_ORDER.filter(function (id) { return current.indexOf(id) >= 0; });
+    state.providerSaving = true;
+    setBusy(true);
+    try {
+      await patchPluginConfig({ disabled_providers: current });
+      showBanner("ok", (enabled ? "已启用 " : "已停用 ") + meta.name + "，正在热重载插件…", 0);
+      await delay(1200);
+      await loadAll({ silent: false });
+      showBanner("ok", (enabled ? "已启用 " : "已停用 ") + meta.name + "，配置已生效");
+    } catch (err) {
+      setBannerError(err);
+      renderOverview();
+    } finally {
+      state.providerSaving = false;
+      setBusy(false);
+    }
+  }
+
+  // ---- accounts ------------------------------------------------------------
+
+  function renderAccountFilters() {
+    var root = $("accountFilters");
+    if (!root) return;
+    clear(root);
+    var total = state.credentials.length;
+    var items = [{ id: "all", name: "全部", count: total }];
+    PROVIDER_ORDER.forEach(function (id) {
+      var count = state.credentials.filter(function (entry) { return entry.service === id; }).length;
+      items.push({ id: id, name: providerMeta(id).name, count: count });
+    });
+    items.forEach(function (item) {
+      var active = state.accountFilter === item.id;
+      root.appendChild(el("button", {
+        class: "chip-tab" + (active ? " active" : ""), type: "button", role: "tab",
+        "aria-selected": active ? "true" : "false",
+        onclick: function () { state.accountFilter = item.id; renderAccountsTab(); }
+      }, el("span", { text: item.name }), el("span", { class: "count", text: String(item.count) })));
+    });
+  }
+
+  function accountInitial(entry) {
+    var name = String(entry.label || entry.name || entry.auth_id || entry.id || "?").trim();
+    return name ? name.charAt(0).toUpperCase() : "?";
+  }
+
+  function accountBadges(entry) {
+    var badges = [];
+    if (entry.disabled) badges.push(el("span", { class: "badge badge-none", text: "已停用" }));
+    if (entry.requires_sign_in) badges.push(el("span", { class: "badge badge-failed", text: "需要重新登录" }));
+    if (entry.quota_blocked) badges.push(el("span", { class: "badge badge-partial", text: "额度受限" }));
+    if (entry.unavailable) badges.push(el("span", { class: "badge badge-failed", text: "当前不可用" }));
+    if (!entry.disabled && !entry.unavailable && String(entry.status || "").toLowerCase() === "error") {
+      badges.push(el("span", { class: "badge badge-failed", text: "错误" }));
+    }
+    if (entry.runtime_only) badges.push(el("span", { class: "badge badge-none", text: "仅运行时" }));
+    if (providerDisabledInCfg(entry.service)) badges.push(el("span", { class: "badge badge-none", text: "供应商已停用" }));
+    return badges;
+  }
+
+  function renderAccountsTab() {
+    if (!$("accountRows")) return;
+    renderAccountFilters();
+    var root = $("accountRows");
+    clear(root);
+    var hint = $("accountSummaryHint");
+    var filtered = state.credentials.filter(function (entry) {
+      return state.accountFilter === "all" || entry.service === state.accountFilter;
+    });
+    if (hint) {
+      if (state.accountFilter === "all") hint.textContent = "共 " + state.credentials.length + " 个账号；WorkBuddy 与 SenseNova 支持多账号/多 Key，OpenCode Zen 为单公共凭证。";
+      else {
+        var meta = providerMeta(state.accountFilter);
+        hint.textContent = meta.name + "：" + filtered.length + " 个账号" + (meta.multi ? "（支持继续添加）" : "（单凭证，重复添加会替换）");
+      }
+    }
+    if (!filtered.length) {
+      var message = state.accountFilter === "all"
+        ? "尚未检测到账号。可使用上方 OAuth 按钮或下方 SenseNova API Key 表单添加。"
+        : "尚未添加 " + providerMeta(state.accountFilter).name + " 账号。";
+      root.appendChild(el("div", { class: "empty", text: message }));
+      return;
+    }
+    filtered.forEach(function (entry) {
+      var meta = providerMeta(entry.service);
+      var label = entry.label || entry.name || entry.id || (meta.name + " 账号");
+      var fileLabel = entry.name || entry.id || "";
+      var metaParts = [];
+      if (entry.email && entry.email !== label) metaParts.push("邮箱 " + entry.email);
+      if (entry.note) metaParts.push("备注 " + entry.note);
+      if (entry.priority !== undefined && entry.priority !== null) metaParts.push("优先级 " + entry.priority);
+      if (entry.last_refresh) metaParts.push("上次刷新 " + fmtDate(entry.last_refresh));
+      else if (entry.updated_at || entry.modtime) metaParts.push("更新于 " + fmtDate(entry.updated_at || entry.modtime));
+
+      var switchControl = makeSwitch(!entry.disabled, "启用或停用账号 " + label, function (checked) {
+        setCredentialDisabled(entry, checked);
+      });
+      var refreshBtn = el("button", {
+        class: "btn btn-ghost btn-sm", type: "button", disabled: state.accountBusy, dataset: { accountBtn: "1" },
+        onclick: function () { refreshCredential(entry); }
+      }, el("span", { class: "btn-icon", text: "↻" }), el("span", { text: "刷新" }));
+      var deleteBtn = el("button", {
+        class: "btn btn-ghost btn-sm", type: "button", disabled: state.accountBusy, dataset: { accountBtn: "1" },
+        onclick: function () { deleteCredential(entry); }
+      }, el("span", { text: "删除" }));
+
+      root.appendChild(el("article", { class: "account-row" + (entry.disabled ? " disabled" : "") },
+        el("div", { class: "account-row-head" },
+          el("div", { class: "account-main" },
+            el("div", { class: "account-avatar", text: accountInitial(entry) }),
+            el("div", {},
+              el("div", { class: "account-title", text: label }),
+              el("div", { class: "account-sub", text: meta.name + (fileLabel ? " · " + fileLabel : "") })
+            )
+          ),
+          el("div", { class: "account-badges" }, accountBadges(entry))
+        ),
+        metaParts.length ? el("div", { class: "account-meta" }, metaParts.map(function (part) {
+          return el("span", { text: part });
+        })) : null,
+        entry.status_message ? el("div", { class: "account-note", text: entry.status_message }) : null,
+        el("div", { class: "account-actions" },
+          el("span", { class: "toggle-label" }, switchControl, el("span", { text: entry.disabled ? "已停用" : "已启用" })),
+          refreshBtn,
+          deleteBtn
+        )
+      ));
+    });
+  }
+
+  async function reloadAfterAccountChange() {
+    if (!hasDirtyState()) {
+      await loadAll({ silent: true });
+      return;
+    }
+    var doc = await mgmtFetch(CREDENTIALS_PATH);
+    state.credentials = normalizeCredentials(doc);
+    renderAll();
+  }
+
+  async function setCredentialDisabled(entry, enabled) {
+    if (state.accountBusy) return;
+    state.accountBusy = true;
+    setBusy(true);
+    try {
+      await mgmtFetch(CREDENTIAL_STATUS_PATH, {
+        method: "PATCH",
+        body: JSON.stringify({ name: entry.name || entry.id, auth_index: entry.auth_index, disabled: !enabled })
+      });
+      await reloadAfterAccountChange();
+      showBanner("ok", (entry.label || entry.name || "账号") + (enabled ? " 已启用" : " 已停用"));
+    } catch (err) {
+      setBannerError(err);
+      renderAccountsTab();
+    } finally {
+      state.accountBusy = false;
+      setBusy(false);
+    }
+  }
+
+  async function refreshCredential(entry) {
+    if (state.accountBusy) return;
+    state.accountBusy = true;
+    setBusy(true);
+    showBanner("ok", "正在刷新账号：" + (entry.label || entry.name || "账号") + "…", 0);
+    try {
+      await mgmtFetch(CREDENTIAL_REFRESH_PATH, {
+        method: "POST",
+        body: JSON.stringify({ name: entry.name || entry.id, auth_index: entry.auth_index })
+      });
+      await reloadAfterAccountChange();
+      showBanner("ok", "账号已刷新");
+    } catch (err) {
+      setBannerError(err);
+    } finally {
+      state.accountBusy = false;
+      setBusy(false);
+    }
+  }
+
+  async function deleteCredential(entry) {
+    if (state.accountBusy) return;
+    var label = entry.label || entry.name || entry.id || "账号";
+    if (!window.confirm("确定删除账号「" + label + "」吗？此操作会删除对应的凭证文件。")) return;
+    state.accountBusy = true;
+    setBusy(true);
+    try {
+      var name = encodeURIComponent(entry.name || entry.id || "");
+      await mgmtFetch(CREDENTIALS_PATH + "?name=" + name, { method: "DELETE" });
+      await reloadAfterAccountChange();
+      showBanner("ok", "账号已删除：" + label);
+    } catch (err) {
+      setBannerError(err);
+    } finally {
+      state.accountBusy = false;
+      setBusy(false);
+    }
+  }
+
+  async function submitSenseNovaKey(event) {
+    if (event) event.preventDefault();
+    if (state.accountBusy) return;
+    var keyInput = $("senseKey");
+    var apiKey = trim(keyInput ? keyInput.value : "");
+    if (!apiKey) {
+      showBanner("err", "请输入 SenseNova API Key");
+      return;
+    }
+    var payload = { api_key: apiKey };
+    var label = trim($("senseLabel") ? $("senseLabel").value : "");
+    var baseURL = trim($("senseBase") ? $("senseBase").value : "");
+    if (label) payload.label = label;
+    if (baseURL) payload.base_url = baseURL;
+    state.accountBusy = true;
+    setBusy(true);
+    try {
+      var resp = await mgmtFetch(SENSENOVA_ACCOUNTS_PATH, { method: "POST", body: JSON.stringify(payload) });
+      if (keyInput) keyInput.value = "";
+      await reloadAfterAccountChange();
+      var savedLabel = resp && (resp.label || resp.name) ? (resp.label || resp.name) : "SenseNova 凭证";
+      showBanner("ok", "已保存 " + savedLabel);
+    } catch (err) {
+      setBannerError(err);
+    } finally {
+      state.accountBusy = false;
+      setBusy(false);
+    }
+  }
+
+  // ---- OAuth flows ---------------------------------------------------------
+
+  function showOAuthFlow(title, text, url) {
+    var box = $("oauthFlow");
+    if (!box) return;
+    box.hidden = false;
+    if ($("oauthFlowTitle")) $("oauthFlowTitle").textContent = title || "";
+    if ($("oauthFlowText")) $("oauthFlowText").textContent = text || "";
+    var link = $("oauthFlowLink");
+    if (link) {
+      if (url) {
+        link.href = url;
+        link.hidden = false;
+      } else {
+        link.hidden = true;
+        link.removeAttribute("href");
+      }
+    }
+  }
+
+  function hideOAuthFlow() {
+    var box = $("oauthFlow");
+    if (box) box.hidden = true;
+    var link = $("oauthFlowLink");
+    if (link) { link.hidden = true; link.removeAttribute("href"); }
+  }
+
+  function cancelOAuthFlow(silent) {
+    var flow = state.oauthFlow;
+    state.oauthFlow = null;
+    if (flow) {
+      flow.cancelled = true;
+      if (flow.timer) { clearTimeout(flow.timer); flow.timer = null; }
+      if (!silent && flow.state) {
+        mgmtFetch(OAUTH_SESSION_PATH + "?state=" + encodeURIComponent(flow.state), { method: "DELETE" }).catch(function () {});
+      }
+      if (flow.popup && !flow.popup.closed) {
+        try { flow.popup.close(); } catch (e) { /* ignore */ }
+      }
+    }
+    state.oauthBusy = false;
+    hideOAuthFlow();
+    if (!silent) setBusy(false);
+    updateControls();
+  }
+
+  async function startOAuth(providerId) {
+    if (state.oauthBusy) return;
+    var meta = providerMeta(providerId);
+    state.oauthBusy = true;
+    setBusy(true);
+    var popup = null;
+    if (meta.auth === "oauth") {
+      try { popup = window.open("about:blank", "_blank"); } catch (e) { popup = null; }
+    }
+    showOAuthFlow("正在启动 " + meta.name + " 登录…", "正在向 CPA 申请登录会话…", "");
+    try {
+      var resp = await mgmtFetch(OAUTH_START_PATH, {
+        method: "POST",
+        body: JSON.stringify({ provider: providerId, is_webui: true })
+      });
+      if (!resp || !resp.state) throw new Error("CPA 未返回登录会话");
+      if (popup && resp.url) {
+        try { popup.location.href = resp.url; } catch (e) { /* link below is the fallback */ }
+      }
+      state.oauthFlow = { provider: providerId, state: resp.state, timer: null, popup: popup, cancelled: false, startedAt: Date.now() };
+      if (meta.auth === "keyless") {
+        showOAuthFlow("正在创建 " + meta.name + " 凭证…", "免密公共凭证会自动完成，无需浏览器操作。", "");
+      } else {
+        showOAuthFlow("等待 " + meta.name + " 授权", "请在登录页面完成授权；完成后本页会自动刷新账号列表。", resp.url || "");
+      }
+      state.oauthFlow.timer = setTimeout(pollOAuthFlow, meta.auth === "keyless" ? 200 : 1200);
+    } catch (err) {
+      if (popup && !popup.closed) {
+        try { popup.close(); } catch (e) { /* ignore */ }
+      }
+      cancelOAuthFlow(true);
+      setBannerError(err);
+      setBusy(false);
+    }
+  }
+
+  async function pollOAuthFlow() {
+    var flow = state.oauthFlow;
+    if (!flow || flow.cancelled) return;
+    var meta = providerMeta(flow.provider);
+    if (flow.startedAt && Date.now() - flow.startedAt > 300000) {
+      cancelOAuthFlow(true);
+      showBanner("err", meta.name + " 登录超时，请重新发起");
+      setBusy(false);
+      return;
+    }
+    try {
+      var resp = await mgmtFetch(OAUTH_STATUS_PATH + "?state=" + encodeURIComponent(flow.state));
+      if (state.oauthFlow !== flow || flow.cancelled) return;
+      var status = resp && resp.status;
+      if (status === "ok") {
+        state.oauthFlow = null;
+        hideOAuthFlow();
+        state.oauthBusy = false;
+        await reloadAfterAccountChange();
+        showBanner("ok", meta.name + " 账号已添加");
+        setBusy(false);
+        updateControls();
+        return;
+      }
+      if (status === "error") {
+        var message = resp && resp.error ? resp.error : "登录失败";
+        cancelOAuthFlow(true);
+        showBanner("err", meta.name + " 登录失败：" + message);
+        setBusy(false);
+        return;
+      }
+      flow.timer = setTimeout(pollOAuthFlow, 1500);
+    } catch (err) {
+      if (err instanceof AuthError) {
+        cancelOAuthFlow(true);
+        setBannerError(err);
+        setBusy(false);
+        return;
+      }
+      if (state.oauthFlow === flow && !flow.cancelled) {
+        flow.timer = setTimeout(pollOAuthFlow, 2500);
+      }
+    }
+  }
+
+  // ---- models --------------------------------------------------------------
+
+  function modelDraftIsDisabled(providerId, modelId) {
+    if (!state.modelDraft) return false;
+    var id = lower(modelId);
+    var key = providerId + ":" + id;
+    if (state.modelDraft.disabledModels.indexOf(key) >= 0) return true;
+    var exKey = providerExcludeKey(providerId);
+    var ex = state.modelDraft.exclude[exKey] || [];
+    return ex.indexOf(id) >= 0;
+  }
+
+  function modelDraftReasons(providerId, modelId) {
+    var reasons = [];
+    if (!state.modelDraft) return reasons;
+    var id = lower(modelId);
+    var key = providerId + ":" + id;
+    if (state.modelDraft.disabledModels.indexOf(key) >= 0) reasons.push("已停用");
+    var exKey = providerExcludeKey(providerId);
+    if ((state.modelDraft.exclude[exKey] || []).indexOf(id) >= 0) reasons.push("配置排除");
+    return reasons;
+  }
+
+  function renderModelFilters() {
+    var root = $("modelFilters");
+    if (!root) return;
+    clear(root);
+    var totalAll = 0;
+    var enabledAll = 0;
+    var counts = {};
+    PROVIDER_ORDER.forEach(function (id) {
+      var models = providerCatalog(id).models || [];
+      var enabled = 0;
+      models.forEach(function (model) {
+        totalAll++;
+        if (!modelDraftIsDisabled(id, model.id)) enabled++;
+      });
+      enabledAll += enabled;
+      counts[id] = { enabled: enabled, total: models.length };
+    });
+    var items = [{ id: "all", name: "全部", enabled: enabledAll, total: totalAll }];
+    PROVIDER_ORDER.forEach(function (id) {
+      items.push({ id: id, name: providerMeta(id).name, enabled: counts[id].enabled, total: counts[id].total });
+    });
+    items.forEach(function (item) {
+      var active = state.modelFilter === item.id;
+      root.appendChild(el("button", {
+        class: "chip-tab" + (active ? " active" : ""), type: "button", role: "tab",
+        "aria-selected": active ? "true" : "false",
+        onclick: function () { state.modelFilter = item.id; renderModels(); }
+      }, el("span", { text: item.name }), el("span", { class: "count", text: item.enabled + "/" + item.total })));
+    });
+  }
+
+  function applyModelDraftState(providerId, modelId, disabled) {
+    var id = lower(modelId);
+    var key = providerId + ":" + id;
+    var list = state.modelDraft.disabledModels;
+    var exKey = providerExcludeKey(providerId);
+    var ex = state.modelDraft.exclude[exKey] || [];
+    if (disabled) {
+      if (list.indexOf(key) < 0) list.push(key);
+      return;
+    }
+    var nextList = list.filter(function (item) { return item !== key; });
+    state.modelDraft.disabledModels = nextList;
+    state.modelDraft.exclude[exKey] = ex.filter(function (item) { return item !== id; });
+  }
+
+  function setModelDisabled(providerId, modelId, disabled) {
+    if (state.modelsSaving) return;
+    applyModelDraftState(providerId, modelId, disabled);
+    state.modelDirty = true;
+    renderModels();
+    updateControls();
+  }
+
+  function bulkSetProviderModels(providerId, disabled) {
+    if (state.modelsSaving) return;
+    var models = providerCatalog(providerId).models || [];
+    models.forEach(function (model) { applyModelDraftState(providerId, model.id, disabled); });
+    state.modelDirty = true;
+    renderModels();
+    updateControls();
+  }
+
+  function renderModels() {
+    if (!$("modelList")) return;
+    var dirtyHint = $("modelDirtyHint");
+    if (dirtyHint) dirtyHint.hidden = !state.modelDirty;
+    renderModelFilters();
+    var root = $("modelList");
+    clear(root);
+    var search = lower(state.modelSearch);
+    var rendered = 0;
+    PROVIDER_ORDER.forEach(function (providerId) {
+      if (state.modelFilter !== "all" && state.modelFilter !== providerId) return;
+      var meta = providerMeta(providerId);
+      var allModels = providerCatalog(providerId).models || [];
+      var models = allModels.filter(function (model) {
+        if (!search) return true;
+        return lower(model.id).indexOf(search) >= 0 || lower(model.name).indexOf(search) >= 0;
+      });
+      if (search && !models.length) return;
+      rendered++;
+      var enabledCount = allModels.filter(function (model) { return !modelDraftIsDisabled(providerId, model.id); }).length;
+      var providerOn = providerEnabledInCfg(providerId);
+      var listNode = el("div", { class: "model-list" });
+      if (!models.length) {
+        listNode.appendChild(el("div", { class: "empty", text: "该供应商暂无可用模型目录。" }));
+      }
+      models.forEach(function (model) {
+        var disabled = modelDraftIsDisabled(providerId, model.id);
+        var reasons = modelDraftReasons(providerId, model.id);
+        var badges = [];
+        var ctx = fmtContext(model.context_length);
+        if (ctx) badges.push(el("span", { class: "badge badge-none", text: ctx }));
+        if (model.reasoning) badges.push(el("span", { class: "badge badge-none", text: "推理" }));
+        if (model.supports_images) badges.push(el("span", { class: "badge badge-none", text: "图片" }));
+        reasons.forEach(function (reason) { badges.push(el("span", { class: "badge badge-partial", text: reason })); });
+        var toggle = makeSwitch(!disabled, "启用或停用模型 " + model.id, function (checked) {
+          setModelDisabled(providerId, model.id, !checked);
+        });
+        listNode.appendChild(el("div", { class: "model-row" + (disabled ? " disabled" : "") },
+          el("div", {},
+            el("div", { class: "model-id", text: model.id }),
+            model.name && lower(model.name) !== lower(model.id) ? el("div", { class: "model-name", text: model.name }) : null
+          ),
+          el("div", { class: "model-badges" }, badges),
+          el("div", { class: "model-toggle" }, toggle, el("span", { text: disabled ? "已停用" : "已启用" }))
+        ));
+      });
+      var group = el("section", { class: "model-group" + (providerOn ? "" : " disabled") },
+        el("div", { class: "model-group-head" },
+          el("div", { class: "model-group-title" },
+            el("img", { src: resourceURL(meta.logo), alt: "" }),
+            el("strong", { text: meta.name }),
+            el("span", { class: "badge " + (providerOn ? "badge-ok" : "badge-none"), text: providerOn ? "供应商已启用" : "供应商已停用" }),
+            el("span", { class: "hint", text: enabledCount + " / " + allModels.length + " 已启用" })
+          ),
+          el("div", { class: "model-group-actions" },
+            el("button", {
+              class: "btn btn-ghost btn-sm", type: "button", disabled: state.modelsSaving, dataset: { modelBulk: "1" },
+              onclick: function () { bulkSetProviderModels(providerId, false); }
+            }, el("span", { text: "全部启用" })),
+            el("button", {
+              class: "btn btn-ghost btn-sm", type: "button", disabled: state.modelsSaving, dataset: { modelBulk: "1" },
+              onclick: function () { bulkSetProviderModels(providerId, true); }
+            }, el("span", { text: "全部停用" }))
+          )
+        ),
+        listNode
+      );
+      root.appendChild(group);
+    });
+    if (!rendered) {
+      root.appendChild(el("div", { class: "empty", text: search ? ("没有匹配「" + state.modelSearch + "」的模型。") : "暂无模型目录。" }));
+    }
+  }
+
+  async function saveModels() {
+    if (state.modelsSaving || !state.modelDraft) return;
+    state.modelsSaving = true;
+    setBusy(true);
+    try {
+      var patch = {
+        disabled_models: state.modelDraft.disabledModels.slice(),
+        exclude_models: state.modelDraft.exclude.workbuddy.slice(),
+        sensenova: { exclude_models: state.modelDraft.exclude.sensenova.slice() },
+        opencode_zen: { exclude_models: state.modelDraft.exclude.opencode_zen.slice() }
+      };
+      showBanner("ok", "模型设置已保存，正在热重载插件…", 0);
+      await patchPluginConfig(patch);
+      state.modelDirty = false;
+      await delay(1200);
+      await loadAll({ silent: false });
+      showBanner("ok", "模型启停已生效");
+    } catch (err) {
+      setBannerError(err);
+      renderModels();
+    } finally {
+      state.modelsSaving = false;
+      setBusy(false);
+    }
+  }
+
+  function reloadModelDraft() {
+    if (state.modelsSaving) return;
+    initModelDraft();
+    renderModels();
+    updateControls();
+    showBanner("ok", "已还原为当前已保存的模型配置");
+  }
+
+  // ---- provider settings ---------------------------------------------------
+
+  function markSettingsDirty() {
+    state.settingsDirty = true;
+    var hint = $("settingsDirtyHint");
+    if (hint) hint.hidden = false;
+    var btn = $("btnReloadSettings");
+    if (btn) btn.disabled = false;
+  }
+
+  function settingsField(labelText, input) {
+    return el("div", { class: "field" }, el("label", { text: labelText }), input);
+  }
+
+  function settingsTextInput(value, placeholder, onInput) {
+    var input = el("input", { type: "text", value: value === undefined || value === null ? "" : value, placeholder: placeholder || "", spellcheck: "false" });
+    input.dataset.settingsField = "1";
+    input.addEventListener("input", function () { onInput(input.value); markSettingsDirty(); });
+    return input;
+  }
+
+  function settingsNumberInput(value, onInput) {
+    var input = el("input", { type: "number", min: "1", max: "100", step: "1", value: value });
+    input.dataset.settingsField = "1";
+    input.addEventListener("input", function () { onInput(input.value); markSettingsDirty(); });
+    return input;
+  }
+
+  function renderSettings() {
+    if (!$("settingsForms")) return;
+    var dirtyHint = $("settingsDirtyHint");
+    if (dirtyHint) dirtyHint.hidden = !state.settingsDirty;
+    var root = $("settingsForms");
+    clear(root);
+    if (!state.settingsDraft) return;
+    var draft = state.settingsDraft;
+
+    var siteSelect = el("select", {});
+    [["workbuddy", "WorkBuddy（中国版）"], ["workbuddy-ai", "WorkBuddy AI（国际版）"]].forEach(function (pair) {
+      siteSelect.appendChild(el("option", { value: pair[0], text: pair[1] }));
+    });
+    siteSelect.value = draft.workbuddy.site;
+    siteSelect.dataset.settingsField = "1";
+    siteSelect.addEventListener("change", function () { draft.workbuddy.site = siteSelect.value; markSettingsDirty(); });
+
+    var wbCard = el("article", { class: "settings-card" },
+      el("div", { class: "settings-card-head" },
+        el("img", { src: resourceURL("workbuddy.svg"), alt: "" }),
+        el("div", {}, el("strong", { text: "WorkBuddy" }), el("span", { text: "中国版 / 国际版 OAuth 与请求标识" }))
+      ),
+      settingsField("默认登录版本（未指定入口时）", siteSelect),
+      settingsField("每凭证最大并发", settingsNumberInput(draft.workbuddy.max_concurrency, function (v) { draft.workbuddy.max_concurrency = v; })),
+      settingsField("桌面端版本（app_version）", settingsTextInput(draft.workbuddy.app_version, "5.9.3", function (v) { draft.workbuddy.app_version = v; })),
+      settingsField("CLI 版本（cli_version）", settingsTextInput(draft.workbuddy.cli_version, "2.165.0", function (v) { draft.workbuddy.cli_version = v; }))
+    );
+
+    var snCard = el("article", { class: "settings-card" },
+      el("div", { class: "settings-card-head" },
+        el("img", { src: resourceURL("sensenova.png"), alt: "" }),
+        el("div", {}, el("strong", { text: "SenseNova" }), el("span", { text: "公测免费 API · API Key 凭证" }))
+      ),
+      settingsField("每凭证最大并发", settingsNumberInput(draft.sensenova.max_concurrency, function (v) { draft.sensenova.max_concurrency = v; })),
+      settingsField("API Base URL", settingsTextInput(draft.sensenova.base_url, "https://token.sensenova.cn/v1", function (v) { draft.sensenova.base_url = v; }))
+    );
+
+    var ozCard = el("article", { class: "settings-card" },
+      el("div", { class: "settings-card-head" },
+        el("img", { src: resourceURL("zen.png"), alt: "" }),
+        el("div", {}, el("strong", { text: "OpenCode Zen Free" }), el("span", { text: "免密公共凭证 · OpenCode 2 请求身份" }))
+      ),
+      settingsField("每凭证最大并发", settingsNumberInput(draft.opencode_zen.max_concurrency, function (v) { draft.opencode_zen.max_concurrency = v; })),
+      settingsField("最低 OpenCode 版本（opencode_version）", settingsTextInput(draft.opencode_zen.opencode_version, "2.2.5", function (v) { draft.opencode_zen.opencode_version = v; }))
+    );
+
+    root.appendChild(wbCard);
+    root.appendChild(snCard);
+    root.appendChild(ozCard);
+  }
+
+  async function saveSettings() {
+    if (state.settingsSaving || !state.settingsDraft) return;
+    var draft = state.settingsDraft;
+    var wbMax = Number(draft.workbuddy.max_concurrency);
+    var snMax = Number(draft.sensenova.max_concurrency);
+    var ozMax = Number(draft.opencode_zen.max_concurrency);
+    if (!isFinite(wbMax) || wbMax < 1 || wbMax > 100 || Math.floor(wbMax) !== wbMax) {
+      showBanner("err", "WorkBuddy 并发数必须是 1–100 的整数"); return;
+    }
+    if (!isFinite(snMax) || snMax < 1 || snMax > 100 || Math.floor(snMax) !== snMax) {
+      showBanner("err", "SenseNova 并发数必须是 1–100 的整数"); return;
+    }
+    if (!isFinite(ozMax) || ozMax < 1 || ozMax > 100 || Math.floor(ozMax) !== ozMax) {
+      showBanner("err", "OpenCode Zen 并发数必须是 1–100 的整数"); return;
+    }
+    var appVersion = trim(draft.workbuddy.app_version);
+    var cliVersion = trim(draft.workbuddy.cli_version);
+    var opencodeVersion = trim(draft.opencode_zen.opencode_version);
+    var baseURL = trim(draft.sensenova.base_url);
+    if (!appVersion || !cliVersion || !opencodeVersion) { showBanner("err", "版本字段不能为空"); return; }
+    if (!/^https?:\/\/[^/\s]+/i.test(baseURL)) { showBanner("err", "SenseNova Base URL 必须是 http(s) 地址"); return; }
+    state.settingsSaving = true;
+    setBusy(true);
+    try {
+      showBanner("ok", "配置已保存，正在热重载插件…", 0);
+      await patchPluginConfig({
+        site: draft.workbuddy.site,
+        max_concurrency: wbMax,
+        app_version: appVersion,
+        cli_version: cliVersion,
+        sensenova: { max_concurrency: snMax, base_url: baseURL },
+        opencode_zen: { max_concurrency: ozMax, opencode_version: opencodeVersion }
+      });
+      state.settingsDirty = false;
+      await delay(1200);
+      await loadAll({ silent: false });
+      showBanner("ok", "提供商配置已生效");
+    } catch (err) {
+      setBannerError(err);
+      renderSettings();
+    } finally {
+      state.settingsSaving = false;
+      setBusy(false);
+    }
+  }
+
+  function reloadSettingsDraft() {
+    if (state.settingsSaving) return;
+    initSettingsDraft();
+    renderSettings();
+    updateControls();
+    showBanner("ok", "已还原为当前已保存的配置");
+  }
+
+  // ---- WorkBuddy automation ------------------------------------------------
 
   async function saveSchedule() {
     if (state.saving || state.running || !state.data || !state.draft) return;
@@ -521,7 +1644,12 @@
       var results = (resp && resp.results) || [];
       var failed = resp && typeof resp.failed === "number" ? resp.failed : 0;
       showBanner(failed > 0 ? "warn" : "ok", summarizeOutcomes(results) + "，正在刷新状态…", 0);
-      await loadAll({ silent: true });
+      if (!hasDirtyState()) {
+        await loadAll({ silent: true });
+      } else {
+        state.data = await mgmtFetch(MGMT);
+        renderAll();
+      }
       showBanner(failed > 0 ? "warn" : "ok", summarizeOutcomes(results));
     } catch (err) {
       setBannerError(err);
@@ -531,8 +1659,15 @@
     }
   }
 
+  function makeSwitch(checked, ariaLabel, onChange) {
+    var input = el("input", { type: "checkbox", "aria-label": ariaLabel, checked: !!checked });
+    input.dataset.draftField = "1";
+    input.addEventListener("change", function () { onChange(input.checked); });
+    return el("label", { class: "switch" }, input, el("span", { class: "switch-track" }));
+  }
+
   function updateControls() {
-    var busy = state.busy || state.saving || state.running;
+    var busy = state.busy || state.saving || state.running || state.settingsSaving || state.modelsSaving || state.providerSaving || state.accountBusy || state.oauthBusy;
     var runAll = $("btnRunAll");
     if (runAll) {
       runAll.disabled = busy || !state.data;
@@ -543,22 +1678,46 @@
     var reloadBtn = $("btnReloadDraft");
     if (reloadBtn) reloadBtn.disabled = busy || !state.data || !state.dirty;
     var refreshBtn = $("btnRefresh");
-    if (refreshBtn) refreshBtn.disabled = state.busy || state.saving;
+    if (refreshBtn) refreshBtn.disabled = state.busy || state.saving || state.running || state.settingsSaving || state.modelsSaving || state.providerSaving || state.accountBusy || state.oauthBusy;
+    var saveModelsBtn = $("btnSaveModels");
+    if (saveModelsBtn) saveModelsBtn.disabled = busy || !state.modelDirty || !state.modelDraft;
+    var reloadModelsBtn = $("btnReloadModels");
+    if (reloadModelsBtn) reloadModelsBtn.disabled = busy || !state.modelDirty;
+    var saveSettingsBtn = $("btnSaveSettings");
+    if (saveSettingsBtn) saveSettingsBtn.disabled = busy || !state.settingsDirty || !state.settingsDraft;
+    var reloadSettingsBtn = $("btnReloadSettings");
+    if (reloadSettingsBtn) reloadSettingsBtn.disabled = busy || !state.settingsDirty;
+    ["btnAddWorkbuddy", "btnAddWorkbuddyAI", "btnAddZen"].forEach(function (id) {
+      var btn = $(id);
+      if (btn) btn.disabled = busy || state.oauthBusy;
+    });
     var buttons = document.querySelectorAll("[data-run-btn]");
     for (var i = 0; i < buttons.length; i++) buttons[i].disabled = busy || !state.data;
+    var accountButtons = document.querySelectorAll("[data-account-btn]");
+    for (var a = 0; a < accountButtons.length; a++) accountButtons[a].disabled = busy || state.accountBusy;
+    var modelBulkButtons = document.querySelectorAll("[data-model-bulk]");
+    for (var m = 0; m < modelBulkButtons.length; m++) modelBulkButtons[m].disabled = busy || state.modelsSaving;
+    var settingsFields = document.querySelectorAll("[data-settings-field]");
+    for (var s = 0; s < settingsFields.length; s++) settingsFields[s].disabled = busy || state.settingsSaving;
     var switchInputs = document.querySelectorAll("[data-draft-field]");
-    for (var j = 0; j < switchInputs.length; j++) switchInputs[j].disabled = state.busy || state.saving || state.running || !state.data;
+    for (var j = 0; j < switchInputs.length; j++) switchInputs[j].disabled = busy || !state.data;
   }
 
   // ---- rendering -----------------------------------------------------------
 
   function renderAll() {
+    renderTopPill();
+    renderTabCounts();
+    renderOverview();
+    renderAccountsTab();
+    renderModels();
+    renderSettings();
     renderMasterPill();
-    renderStats();
+    renderAutomationStats();
     renderSchedulerControls();
     renderJobCards();
-    renderAccounts();
-    renderRuns();
+    renderAutomationAccounts();
+    renderAutomationRuns();
     var hint = $("dirtyHint");
     if (hint) hint.hidden = !state.dirty;
     var last = $("lastRefresh");
@@ -567,8 +1726,13 @@
   }
 
   function renderMasterPill() {
-    var pill = $("masterPill");
-    if (!pill || !state.data) return;
+    var pill = $("autoMasterPill");
+    if (!pill) return;
+    if (!state.data) {
+      pill.className = "pill pill-muted";
+      pill.textContent = "正在读取";
+      return;
+    }
     if (!state.data.enabled) {
       pill.className = "pill pill-off";
       pill.textContent = "自动调度已关闭";
@@ -581,29 +1745,9 @@
     }
   }
 
-  function earliestNextRun(timezone) {
-    var earliest = null;
-    providerJobs("workbuddy").forEach(function (job) {
-      if (job.next_run) {
-        var d = new Date(job.next_run);
-        if (!isNaN(d.getTime()) && (!earliest || d < earliest)) earliest = d;
-      }
-    });
-    ((state.data && state.data.accounts) || []).forEach(function (account) {
-      if (account.provider !== "workbuddy") return;
-      Object.keys(account.jobs || {}).forEach(function (jobID) {
-        var item = account.jobs[jobID];
-        if (item && item.next_run) {
-          var d = new Date(item.next_run);
-          if (!isNaN(d.getTime()) && (!earliest || d < earliest)) earliest = d;
-        }
-      });
-    });
-    return earliest ? fmtDate(earliest.toISOString(), timezone) : "—";
-  }
-
-  function renderStats() {
+  function renderAutomationStats() {
     var root = $("statGrid");
+    if (!root) return;
     clear(root);
     if (!state.data) return;
     var tz = state.data.timezone || "Asia/Shanghai";
@@ -616,30 +1760,10 @@
     var latest = runs.length ? fmtDate(runs[0].finished_at || runs[0].started_at, tz) : "—";
     var loopText = state.data.enabled ? (state.data.loop_running ? "运行中" : "已开启") : "已关闭";
     var statItems = [
-      {
-        label: "AUTOMATION",
-        value: loopText,
-        valueClass: "",
-        sub: "时区 " + tz + (state.data.run_on_start ? " · 启动补跑开" : " · 启动补跑关")
-      },
-      {
-        label: "NEXT RUN",
-        value: earliestNextRun(tz),
-        valueClass: "mono",
-        sub: "距离下一次计划执行"
-      },
-      {
-        label: "ACCOUNTS",
-        value: String(accounts.length),
-        valueClass: "mono",
-        sub: accounts.length ? (enabled + " 个启用 · " + disabled + " 个停用") : "尚未检测到 WorkBuddy 凭证"
-      },
-      {
-        label: "RECENT ACTIVITY",
-        value: latest,
-        valueClass: "mono",
-        sub: runs.length ? ("成功 " + counts.ok + " · 跳过 " + counts.skipped + " · 失败 " + (counts.failed + counts.partial)) : "尚无执行记录"
-      }
+      { label: "AUTOMATION", value: loopText, valueClass: "", sub: "时区 " + tz + (state.data.run_on_start ? " · 启动补跑开" : " · 启动补跑关") },
+      { label: "NEXT RUN", value: state.data.enabled ? earliestAutomationNextRun(tz) : "—", valueClass: "mono", sub: "距离下一次计划执行" },
+      { label: "ACCOUNTS", value: String(accounts.length), valueClass: "mono", sub: accounts.length ? (enabled + " 个启用 · " + disabled + " 个停用") : "尚未检测到 WorkBuddy 凭证" },
+      { label: "RECENT ACTIVITY", value: latest, valueClass: "mono", sub: runs.length ? ("成功 " + counts.ok + " · 跳过 " + counts.skipped + " · 失败 " + (counts.failed + counts.partial)) : "尚无执行记录" }
     ];
     statItems.forEach(function (item) {
       root.appendChild(el("article", { class: "stat" },
@@ -650,15 +1774,9 @@
     });
   }
 
-  function makeSwitch(checked, ariaLabel, onChange) {
-    var input = el("input", { type: "checkbox", "aria-label": ariaLabel, checked: !!checked });
-    input.dataset.draftField = "1";
-    input.addEventListener("change", function () { onChange(input.checked); });
-    return el("label", { class: "switch" }, input, el("span", { class: "switch-track" }));
-  }
-
   function renderSchedulerControls() {
     var root = $("schedulerControls");
+    if (!root) return;
     clear(root);
     var draft = state.draft;
     if (!draft) return;
@@ -679,18 +1797,12 @@
     var tzInput = el("input", { type: "text", value: draft.timezone, placeholder: "Asia/Shanghai", spellcheck: "false" });
     tzInput.dataset.draftField = "1";
     tzInput.addEventListener("input", function () { draft.timezone = tzInput.value; markDirty(); });
-    var tzControl = el("div", { class: "control" },
-      el("label", { text: "时区" }),
-      tzInput
-    );
+    var tzControl = el("div", { class: "control" }, el("label", { text: "时区" }), tzInput);
 
     var delayInput = el("input", { type: "text", value: draft.account_delay, placeholder: "2s", spellcheck: "false" });
     delayInput.dataset.draftField = "1";
     delayInput.addEventListener("input", function () { draft.account_delay = delayInput.value; markDirty(); });
-    var delayControl = el("div", { class: "control" },
-      el("label", { text: "账号间隔" }),
-      delayInput
-    );
+    var delayControl = el("div", { class: "control" }, el("label", { text: "账号间隔" }), delayInput);
 
     var startStateText = el("span", { text: draft.run_on_start ? "启动时补跑今日未完成任务" : "启动时不补跑过期任务" });
     var startControl = el("div", { class: "control" },
@@ -721,6 +1833,7 @@
 
   function renderJobCards() {
     var root = $("jobCards");
+    if (!root) return;
     clear(root);
     var draft = state.draft;
     if (!draft) return;
@@ -743,14 +1856,9 @@
       var nextSub = state.data.enabled && dj.enabled
         ? "下次计划：" + fmtDate(statusJob && statusJob.next_run, state.data.timezone)
         : "调度未启用，可手动运行";
-      if (lastRun) {
-        nextSub += " · 最近：" + statusMeta(lastRun.status).label + " " + fmtDate(lastRun.finished_at, state.data.timezone);
-      }
+      if (lastRun) nextSub += " · 最近：" + statusMeta(lastRun.status).label + " " + fmtDate(lastRun.finished_at, state.data.timezone);
 
-      var scheduleBox = el("div", { class: "job-schedule" },
-        previewNode,
-        el("div", { class: "sub", text: nextSub })
-      );
+      var scheduleBox = el("div", { class: "job-schedule" }, previewNode, el("div", { class: "sub", text: nextSub }));
 
       var editNode;
       if (dj.interval) {
@@ -764,10 +1872,7 @@
           markDirty();
         });
         editNode = el("div", { class: "job-edit" },
-          el("div", { class: "field" },
-            el("label", { text: "每日时间（HH:MM，可逗号分隔）" }),
-            atInput
-          )
+          el("div", { class: "field" }, el("label", { text: "每日时间（HH:MM，可逗号分隔）" }), atInput)
         );
       }
 
@@ -778,18 +1883,14 @@
       });
 
       var runBtn = el("button", { class: "btn btn-primary btn-sm", type: "button", dataset: { runBtn: "1" } },
-        el("span", { class: "btn-icon", text: "▶" }),
-        el("span", { text: "立即运行" })
+        el("span", { class: "btn-icon", text: "▶" }), el("span", { text: "立即运行" })
       );
       runBtn.addEventListener("click", function () { runJobs({ provider: "workbuddy", job: job.id }); });
 
       var card = el("article", { class: "job-card" },
         el("div", { class: "job-index", text: meta.index }),
         el("div", { class: "job-top" },
-          el("div", {},
-            el("div", { class: "job-name", text: jobTitle(job.id) }),
-            el("div", { class: "job-id", text: (job.id || "").toUpperCase() })
-          )
+          el("div", {}, el("div", { class: "job-name", text: jobTitle(job.id) }), el("div", { class: "job-id", text: (job.id || "").toUpperCase() }))
         ),
         el("p", { class: "job-desc", text: job.description || "按计划自动执行该任务。" }),
         scheduleBox,
@@ -848,10 +1949,7 @@
       var text = typeof item === "string" ? item : JSON.stringify(item);
       list.appendChild(el("li", { class: cls || "", text: (prefix || "") + text }));
     });
-    return el("div", {},
-      el("div", { class: "eyebrow", text: title }),
-      list
-    );
+    return el("div", {}, el("div", { class: "eyebrow", text: title }), list);
   }
 
   function renderDetails(record, jobID) {
@@ -900,18 +1998,10 @@
         taskProgressTasks(details.pending)
       ));
     }
-    if (Array.isArray(details.actions) && details.actions.length) {
-      body.appendChild(stringList("本轮动作", details.actions, "", "· "));
-    }
-    if (Array.isArray(details.completed) && details.completed.length) {
-      body.appendChild(stringList("任务动作", details.completed, "", "· "));
-    }
-    if (Array.isArray(details.failures) && details.failures.length) {
-      body.appendChild(stringList("失败项", details.failures, "err", "失败 · "));
-    }
-    if (Array.isArray(details.warnings) && details.warnings.length) {
-      body.appendChild(stringList("提示", details.warnings, "warn", "提示 · "));
-    }
+    if (Array.isArray(details.actions) && details.actions.length) body.appendChild(stringList("本轮动作", details.actions, "", "· "));
+    if (Array.isArray(details.completed) && details.completed.length) body.appendChild(stringList("任务动作", details.completed, "", "· "));
+    if (Array.isArray(details.failures) && details.failures.length) body.appendChild(stringList("失败项", details.failures, "err", "失败 · "));
+    if (Array.isArray(details.warnings) && details.warnings.length) body.appendChild(stringList("提示", details.warnings, "warn", "提示 · "));
 
     var extras = [];
     Object.keys(details).forEach(function (key) {
@@ -926,13 +2016,9 @@
     return body.childNodes.length ? body : null;
   }
 
-  function accountInitial(account) {
-    var name = String(account.label || account.name || account.auth_id || "?").trim();
-    return name ? name.charAt(0).toUpperCase() : "?";
-  }
-
-  function renderAccounts() {
+  function renderAutomationAccounts() {
     var root = $("accountList");
+    if (!root) return;
     clear(root);
     if (!state.data) return;
     var tz = state.data.timezone || "Asia/Shanghai";
@@ -940,15 +2026,14 @@
     var hint = $("accountHint");
     if (hint) hint.textContent = accounts.length ? (accounts.length + " 个账号 · 支持单账号/单任务手动运行") : "";
     if (!accounts.length) {
-      root.appendChild(el("div", { class: "empty", text: "尚未检测到 WorkBuddy 凭证。请先在 OAuth 页面完成 WorkBuddy 授权。" }));
+      root.appendChild(el("div", { class: "empty", text: "尚未检测到 WorkBuddy 凭证。请先在「账号」页添加 WorkBuddy 账号。" }));
       return;
     }
     var jobs = providerJobs("workbuddy");
     accounts.forEach(function (account) {
       var accountFilter = account.auth_id || account.label || account.name || "";
       var runAccountBtn = el("button", { class: "btn btn-ghost btn-sm", type: "button", dataset: { runBtn: "1" } },
-        el("span", { class: "btn-icon", text: "▶" }),
-        el("span", { text: "运行全部" })
+        el("span", { class: "btn-icon", text: "▶" }), el("span", { text: "运行全部" })
       );
       runAccountBtn.addEventListener("click", function () { runJobs({ provider: "workbuddy", account: accountFilter }); });
 
@@ -973,9 +2058,7 @@
         var runOne = el("button", { class: "btn btn-ghost btn-sm row-run", type: "button", dataset: { runBtn: "1" }, title: "单独运行 " + jobTitle(job.id) + " (" + (account.label || accountFilter) + ")" },
           el("span", { text: "运行" })
         );
-        runOne.addEventListener("click", function () {
-          runJobs({ provider: "workbuddy", job: job.id, account: accountFilter });
-        });
+        runOne.addEventListener("click", function () { runJobs({ provider: "workbuddy", job: job.id, account: accountFilter }); });
         var metaText = item.schedule || "";
         if (item.next_run) metaText += (metaText ? " · " : "") + "下次 " + fmtDate(item.next_run, tz);
         var summaryText = last ? (last.summary || last.error || statusMeta(last.status).label) : "尚无执行记录";
@@ -983,15 +2066,9 @@
           ? ("执行于 " + fmtDate(last.finished_at || last.started_at, tz) + (last.attempts ? " · 尝试 " + last.attempts + " 次" : ""))
           : "等待首次调度";
         var mainRow = el("div", { class: "job-row-main" },
-          el("div", {},
-            el("div", { class: "row-job-title", text: jobTitle(job.id) }),
-            el("div", { class: "row-job-meta", text: metaText })
-          ),
+          el("div", {}, el("div", { class: "row-job-title", text: jobTitle(job.id) }), el("div", { class: "row-job-meta", text: metaText })),
           statusBadge(last && last.status),
-          el("div", { class: "row-summary" },
-            el("div", { text: summaryText }),
-            el("div", { class: "row-time", text: timeText })
-          ),
+          el("div", { class: "row-summary" }, el("div", { text: summaryText }), el("div", { class: "row-time", text: timeText })),
           el("div", { class: "row-actions" }, runOne)
         );
         var row = el("div", { class: "job-row" }, mainRow);
@@ -999,10 +2076,7 @@
         if (detailsNode) {
           var pendingCount = last && last.details && Array.isArray(last.details.pending) ? last.details.pending.length : 0;
           var summaryLabel = "查看详情" + (pendingCount ? " · 待办 " + pendingCount : "");
-          row.appendChild(el("details", { class: "row-details" },
-            el("summary", { text: summaryLabel }),
-            detailsNode
-          ));
+          row.appendChild(el("details", { class: "row-details" }, el("summary", { text: summaryLabel }), detailsNode));
         }
         jobsBox.appendChild(row);
       });
@@ -1010,8 +2084,9 @@
     });
   }
 
-  function renderRuns() {
+  function renderAutomationRuns() {
     var body = $("runTableBody");
+    if (!body) return;
     clear(body);
     if (!state.data) return;
     var tz = state.data.timezone || "Asia/Shanghai";
@@ -1055,18 +2130,66 @@
     var refreshBtn = $("btnRefresh");
     if (refreshBtn) {
       refreshBtn.addEventListener("click", async function () {
-        if (state.dirty && !window.confirm("有未保存的调度修改，确定刷新并丢弃吗？")) return;
+        if (hasDirtyState() && !window.confirm("有未保存的配置或调度修改，确定刷新并丢弃吗？")) return;
+        state.dirty = false;
+        state.settingsDirty = false;
+        state.modelDirty = false;
         var ok = await loadAll({ silent: false });
         if (ok) showBanner("ok", "状态已刷新");
       });
     }
 
+    var tabbar = $("tabbar");
+    if (tabbar) {
+      tabbar.addEventListener("click", function (event) {
+        var btn = event.target && event.target.closest ? event.target.closest("[data-tab]") : null;
+        if (btn) selectTab(btn.dataset.tab);
+      });
+    }
+    var openers = document.querySelectorAll("[data-open-tab]");
+    for (var o = 0; o < openers.length; o++) {
+      openers[o].addEventListener("click", function (event) {
+        var btn = event.currentTarget;
+        if (btn && btn.dataset.openTab) selectTab(btn.dataset.openTab);
+      });
+    }
+
+    var addWorkbuddy = $("btnAddWorkbuddy");
+    if (addWorkbuddy) addWorkbuddy.addEventListener("click", function () { startOAuth("workbuddy"); });
+    var addWorkbuddyAI = $("btnAddWorkbuddyAI");
+    if (addWorkbuddyAI) addWorkbuddyAI.addEventListener("click", function () { startOAuth("workbuddy-ai"); });
+    var addZen = $("btnAddZen");
+    if (addZen) addZen.addEventListener("click", function () { startOAuth("opencode-zen-free"); });
+    var oauthCancel = $("oauthFlowCancel");
+    if (oauthCancel) oauthCancel.addEventListener("click", function () {
+      cancelOAuthFlow(false);
+      showBanner("ok", "已取消登录");
+    });
+
+    var senseForm = $("senseNovaKeyForm");
+    if (senseForm) senseForm.addEventListener("submit", submitSenseNovaKey);
+
+    var modelSearch = $("modelSearch");
+    if (modelSearch) {
+      modelSearch.addEventListener("input", function () {
+        state.modelSearch = modelSearch.value;
+        renderModels();
+      });
+    }
+    var saveModelsBtn = $("btnSaveModels");
+    if (saveModelsBtn) saveModelsBtn.addEventListener("click", function () { saveModels(); });
+    var reloadModelsBtn = $("btnReloadModels");
+    if (reloadModelsBtn) reloadModelsBtn.addEventListener("click", reloadModelDraft);
+
+    var saveSettingsBtn = $("btnSaveSettings");
+    if (saveSettingsBtn) saveSettingsBtn.addEventListener("click", function () { saveSettings(); });
+    var reloadSettingsBtn = $("btnReloadSettings");
+    if (reloadSettingsBtn) reloadSettingsBtn.addEventListener("click", reloadSettingsDraft);
+
     var runAllBtn = $("btnRunAll");
     if (runAllBtn) runAllBtn.addEventListener("click", function () { runJobs({ provider: "workbuddy" }); });
-
     var saveBtn = $("btnSave");
     if (saveBtn) saveBtn.addEventListener("click", function () { saveSchedule(); });
-
     var reloadBtn = $("btnReloadDraft");
     if (reloadBtn) {
       reloadBtn.addEventListener("click", function () {
@@ -1080,18 +2203,21 @@
 
   async function init() {
     bindEvents();
+    var initialTab = location.hash ? location.hash.slice(1) : "overview";
+    selectTab(TAB_NAMES[initialTab] ? initialTab : "overview");
     var initial = sessionKey() || panelAuthKey();
     if (initial) {
       state.key = initial;
       var ok = await loadAll({ silent: false });
-      if (!ok && activeKey()) showGate("无法读取自动化状态，请检查 CPA 服务与密钥");
+      if (!ok && activeKey()) showGate("无法读取控制台状态，请检查 CPA 服务与密钥");
     } else {
       showGate();
     }
     state.refreshTimer = setInterval(function () {
       if (document.hidden) return;
-      if (!activeKey() || !state.data) return;
-      if (state.busy || state.running || state.saving || state.dirty) return;
+      if (!activeKey() || !state.cfg) return;
+      if (state.busy || state.running || state.saving || state.settingsSaving || state.modelsSaving || state.providerSaving || state.accountBusy || state.oauthBusy) return;
+      if (hasDirtyState()) return;
       loadAll({ silent: true });
     }, 20000);
   }

@@ -65,6 +65,9 @@ func prepareSenseNovaRequest(req pluginapi.ExecutorRequest, sender httpSender) (
 	if model == "" {
 		return plan, pluginabi.NewError("invalid_request", "model is required", http.StatusBadRequest)
 	}
+	if providerDisabled(senseNovaProvider) || modelDisabled(senseNovaProvider, model) {
+		return plan, pluginabi.NewError("unknown_model", "SenseNova model is disabled in plugin configuration", http.StatusBadRequest)
+	}
 	chat, err := parseChat(req.Payload)
 	if err != nil {
 		return plan, pluginabi.NewError("invalid_request", err.Error(), http.StatusBadRequest)

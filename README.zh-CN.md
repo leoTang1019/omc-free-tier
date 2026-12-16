@@ -68,8 +68,8 @@ WorkBuddy 分为两个版本，它们是不同主机上的不同账号。两者�
 - 配额按套餐积分、额外积分、账号总计和预付费余额标准化，重置时间取自资源包清单。
 - WorkBuddy 以套餐不含该模型为由拒绝的模型，会从该凭证列表中隐藏十二小时。
 - 可选的云服务器端自动化默认关闭：按凭证定时执行每日签到、任务中心自动接单/领奖和成长
-  中心福利，支持失败退避、启动补跑以及与宿主共享单飞的 refresh token 轮换，并内置
-  「WorkBuddy 自动化」管理页。详见 [docs/AUTOMATION.md](docs/AUTOMATION.md)。
+  中心福利，支持失败退避、启动补跑以及与宿主共享单飞的 refresh token 轮换，并由插件的
+  多提供商控制台统一管理。详见 [docs/AUTOMATION.md](docs/AUTOMATION.md)。
 
 ## SenseNova 公测免费 API
 
@@ -130,6 +130,25 @@ plugins:
 从插件商店安装 `omc-free-tier`，随后即可使用 WorkBuddy / WorkBuddy AI / OpenCode Zen Free
 的 OAuth 卡片，并按上文添加 SenseNova API Key 凭证文件。
 
+## 图形化管理控制台
+
+插件在 CPA 的插件页面侧边栏注册受认证的 **OMC Free Tier 控制台**
+（`/v0/resource/plugins/omc-free-tier/automation`）。页面本身不含密钥或凭证内容，
+所有数据与操作都通过 CPA 受认证管理接口完成：
+
+- **概览**：启用/停用各供应商，查看账号数、模型数以及 WorkBuddy 自动化摘要。
+- **账号**：统一列出、启停、刷新和删除各供应商凭证；支持 WorkBuddy、WorkBuddy AI 和
+  OpenCode Zen Free 的 OAuth 添加流程，以及多次提交不同 SenseNova API Key 来配置多账号。
+- **模型**：按供应商查看模型目录，可逐个启停或整家供应商一键启停；修改写入
+  `disabled_models` / `exclude_models`，由 CPA 热重载插件生效。
+- **配置**：编辑 WorkBuddy 并发与客户端版本、SenseNova 并发与 Base URL、OpenCode Zen
+  并发与版本。
+- **WorkBuddy 自动化**：保留原有调度、手动运行、账号状态与执行记录界面。
+
+WorkBuddy、WorkBuddy AI 和 SenseNova 均支持任意数量的账号或 Key；OpenCode Zen Free
+只有一个共享免密凭证，重复添加会替换该凭证。停用供应商或模型不会删除凭证和配置，只是
+停止向 CPA 发布对应模型并拒绝执行。
+
 > 从 `omc-workbuddy-oauth` 升级时：插件、商店标识和配置键已改为 `omc-free-tier`。已有的
 > `"type": "workbuddy"` 凭证文件仍然有效，只需把原 WorkBuddy 配置迁移到
 > `plugins.configs.omc-free-tier` 下。
@@ -145,6 +164,8 @@ plugins:
 | `app_version` | string | `5.9.3` | WorkBuddy 客户端在 `User-Agent` 中声明的桌面端版本 |
 | `cli_version` | string | `2.165.0` | WorkBuddy 客户端在 `User-Agent` 中声明的 CLI 版本 |
 | `exclude_models` | array | `[]` | WorkBuddy 永不发布的模型 ID |
+| `disabled_providers` | array | `[]` | 在路由层停用的供应商实例：`workbuddy`、`workbuddy-ai`、`sensenova`、`opencode-zen-free` |
+| `disabled_models` | array | `[]` | 在路由层停用的模型，格式为 `provider:model`（例如 `sensenova:glm-5.3`） |
 | `automation` | object | 关闭 | WorkBuddy 签到 / 任务中心 / 成长中心自动化；见 [docs/AUTOMATION.md](docs/AUTOMATION.md) |
 | `opencode_zen.max_concurrency` | integer | `2` | OpenCode Zen 每凭证并发请求数（1–100） |
 | `opencode_zen.opencode_version` | string | `2.2.5` | `User-Agent` 中声明的最低 OpenCode 版本 |
@@ -159,7 +180,7 @@ WorkBuddy 会拒绝 `User-Agent` 不以 `WorkBuddy/<version>` 开头的对话（
 ## 公共资源与安全
 
 公共插件资源都是被动 GET 字节：`logo.png`、`workbuddy.svg`、`codebuddy-color.svg`、
-`zen.png`、`sensenova.png`、可选的 `omc.json` 声明，以及 WorkBuddy 自动化页面
+`zen.png`、`sensenova.png`、可选的 `omc.json` 声明，以及多提供商控制台页面
 （`automation`、`automation.css`、`automation.js`）。这些路由不能发起登录、读取认证目录、
 调用宿主回调，也不会根据查询参数执行动作。
 
@@ -214,7 +235,7 @@ assets/zen.png              OpenCode Zen 标识
 assets/sensenova.png        SenseNova 标识
 go/                         公共分发、WorkBuddy 与 SenseNova 实现及测试
 go/internal/opencodezen/    OpenCode Zen 协议、发现、请求加工与测试
-go/assets/                  内嵌资源、omc.json 与自动化界面
+go/assets/                  内嵌资源、omc.json 与管理控制台界面
 go/automation/              厂商无关的自动化引擎
 docs/USAGE.md               安装、使用与故障排查
 docs/AUTOMATION.md          WorkBuddy 自动化指南

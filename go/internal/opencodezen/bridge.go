@@ -78,6 +78,22 @@ func StaticModels() pluginapi.ModelResponse {
 	return staticModels()
 }
 
+// CatalogModels returns every known model, including configured exclusions,
+// for management surfaces. It performs no network I/O.
+func CatalogModels() []pluginapi.ModelInfo {
+	return catalogModels()
+}
+
+// ExcludedModels returns the configured per-provider exclusion list.
+func ExcludedModels() []string {
+	return configuredExcludeModels()
+}
+
+// ModelExcluded reports whether model is in the configured exclusion list.
+func ModelExcluded(model string) bool {
+	return modelExcluded(model)
+}
+
 // Execute performs one buffered OpenCode Zen chat completion.
 func Execute(req pluginapi.ExecutorRequest, sender Sender) (pluginapi.ExecutorResponse, error) {
 	return execute(req, sender)

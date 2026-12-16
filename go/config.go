@@ -36,6 +36,13 @@ type config struct {
 	// of the list from the first request, so CPA never routes one to this
 	// credential.
 	ExcludeModels []string `yaml:"exclude_models"`
+	// DisabledProviders names provider instances this plugin does not route:
+	// workbuddy, workbuddy-ai, sensenova or opencode-zen-free.
+	DisabledProviders []string `yaml:"disabled_providers"`
+	// DisabledModels names provider-scoped models this plugin never advertises
+	// or executes. Each entry is "provider:model"; existing per-provider
+	// exclude_models lists remain supported and are merged with this list.
+	DisabledModels []string `yaml:"disabled_models"`
 	// Automation configures the recurring free-service automation engine.
 	Automation automationYAMLConfig `yaml:"automation"`
 	// automationResolved is the validated engine configuration derived from
@@ -278,6 +285,16 @@ func configure(raw []byte) error {
 		return err
 	}
 	c.ExcludeModels = excluded
+	disabledProviders, err := cleanDisabledProviders(c.DisabledProviders)
+	if err != nil {
+		return err
+	}
+	c.DisabledProviders = disabledProviders
+	disabledModels, err := cleanDisabledModels(c.DisabledModels)
+	if err != nil {
+		return err
+	}
+	c.DisabledModels = disabledModels
 	resolvedAutomation, err := resolveAutomationConfig(c.Automation)
 	if err != nil {
 		return err
@@ -337,6 +354,123 @@ func modelExcluded(model string) bool {
 		}
 	}
 	return false
+}
+
+// pluginProviderOrder is the stable order used by configuration validation and
+// the management console. WorkBuddy's two builds are separate provider
+// instances even though they share one CPA credential key.
+var pluginProviderOrder = []string{siteWorkBuddy, siteWorkBuddyAI, senseNovaProvider, opencodezen.Provider()}
+
+func normalizePluginProviderID(raw string) (string, bool) {
+	id := strings.ToLower(strings.TrimSpace(raw))
+	if id == "workbuddyai" {
+		id = siteWorkBuddyAI
+	}
+	for _, allowed := range pluginProviderOrder {
+		if id == allowed {
+			return id, true
+		}
+	}
+	return "", false
+}
+
+func cleanDisabledProviders(values []string) ([]string, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(values))
+	out := make([]string, 0, len(values))
+	for _, raw := range values {
+		for _, part := range strings.Split(raw, ",") {
+			if strings.TrimSpace(part) == "" {
+				continue
+			}
+			id, ok := normalizePluginProviderID(part)
+			if !ok {
+				return nil, fmt.Errorf("invalid plugin configuration: disabled_providers entry %q is not a supported provider", strings.TrimSpace(part))
+			}
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+func cleanDisabledModels(values []string) ([]string, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(values))
+	out := make([]string, 0, len(values))
+	for _, raw := range values {
+		for _, part := range strings.Split(raw, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			providerRaw, modelRaw, ok := strings.Cut(part, ":")
+			if !ok {
+				return nil, fmt.Errorf("invalid plugin configuration: disabled_models entry %q must use provider:model", part)
+			}
+			providerID, okProvider := normalizePluginProviderID(providerRaw)
+			if !okProvider {
+				return nil, fmt.Errorf("invalid plugin configuration: disabled_models entry %q names an unsupported provider", part)
+			}
+			modelID := strings.ToLower(strings.TrimSpace(modelRaw))
+			if modelID == "" || len(modelID) > 128 || !modelIDLike.MatchString(modelID) {
+				return nil, fmt.Errorf("invalid plugin configuration: disabled_models entry %q is not a model id", part)
+			}
+			entry := providerID + ":" + modelID
+			if _, dup := seen[entry]; dup {
+				continue
+			}
+			seen[entry] = struct{}{}
+			out = append(out, entry)
+		}
+	}
+	return out, nil
+}
+
+func providerDisabled(id string) bool {
+	normalized, ok := normalizePluginProviderID(id)
+	if !ok {
+		return false
+	}
+	for _, disabled := range getConfig().DisabledProviders {
+		if disabled == normalized {
+			return true
+		}
+	}
+	return false
+}
+
+func providerEnabled(id string) bool {
+	return !providerDisabled(id)
+}
+
+func modelConfigDisabled(provider, model string) bool {
+	providerID, ok := normalizePluginProviderID(provider)
+	if !ok {
+		return false
+	}
+	modelID := strings.ToLower(strings.TrimSpace(model))
+	if modelID == "" {
+		return false
+	}
+	want := providerID + ":" + modelID
+	for _, disabled := range getConfig().DisabledModels {
+		if disabled == want {
+			return true
+		}
+	}
+	return false
+}
+
+func modelDisabled(provider, model string) bool {
+	return providerDisabled(provider) || modelConfigDisabled(provider, model)
 }
 
 // cleanVersion keeps a version string usable in a User-Agent: digits and dots,

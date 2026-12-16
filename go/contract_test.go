@@ -31,7 +31,7 @@ func TestRegistrationContract(t *testing.T) {
 	if meta.Logo != publicAssetBaseURL+pluginLogo {
 		t.Fatalf("logo = %q", meta.Logo)
 	}
-	if len(meta.ConfigFields) != 8 {
+	if len(meta.ConfigFields) != 10 {
 		t.Fatalf("config fields = %+v", meta.ConfigFields)
 	}
 	for _, field := range meta.ConfigFields {
@@ -40,12 +40,20 @@ func TestRegistrationContract(t *testing.T) {
 		}
 	}
 	var exclude *pluginapi.ConfigField
+	var disabledProviders *pluginapi.ConfigField
+	var disabledModels *pluginapi.ConfigField
 	var automationField *pluginapi.ConfigField
 	var zenField *pluginapi.ConfigField
 	var senseNovaField *pluginapi.ConfigField
 	for i := range meta.ConfigFields {
 		if meta.ConfigFields[i].Name == "exclude_models" {
 			exclude = &meta.ConfigFields[i]
+		}
+		if meta.ConfigFields[i].Name == "disabled_providers" {
+			disabledProviders = &meta.ConfigFields[i]
+		}
+		if meta.ConfigFields[i].Name == "disabled_models" {
+			disabledModels = &meta.ConfigFields[i]
 		}
 		if meta.ConfigFields[i].Name == "automation" {
 			automationField = &meta.ConfigFields[i]
@@ -59,6 +67,12 @@ func TestRegistrationContract(t *testing.T) {
 	}
 	if exclude == nil || exclude.Type != pluginapi.ConfigFieldTypeArray {
 		t.Fatalf("exclude_models field = %+v", exclude)
+	}
+	if disabledProviders == nil || disabledProviders.Type != pluginapi.ConfigFieldTypeArray {
+		t.Fatalf("disabled_providers field = %+v", disabledProviders)
+	}
+	if disabledModels == nil || disabledModels.Type != pluginapi.ConfigFieldTypeArray {
+		t.Fatalf("disabled_models field = %+v", disabledModels)
 	}
 	if automationField == nil || automationField.Type != pluginapi.ConfigFieldTypeObject {
 		t.Fatalf("automation field = %+v", automationField)
@@ -323,7 +337,7 @@ func TestManagementServesPublishedBytes(t *testing.T) {
 	foundMenu := false
 	for _, resource := range resources {
 		if resource["path"] == "/automation" {
-			foundMenu = resource["menu"] == "WorkBuddy 自动化"
+			foundMenu = resource["menu"] == "OMC Free Tier 控制台"
 		}
 	}
 	if !foundMenu {

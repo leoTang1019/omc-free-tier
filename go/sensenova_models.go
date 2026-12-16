@@ -264,7 +264,7 @@ func fetchSenseNovaModels(sender httpSender, c senseNovaCredential, force bool) 
 func filterSenseNovaModels(models []senseNovaModel) []senseNovaModel {
 	out := make([]senseNovaModel, 0, len(models))
 	for _, m := range models {
-		if senseNovaModelExcluded(m.Key) {
+		if senseNovaModelExcluded(m.Key) || modelDisabled(senseNovaProvider, m.Key) {
 			continue
 		}
 		out = append(out, m)
@@ -274,7 +274,7 @@ func filterSenseNovaModels(models []senseNovaModel) []senseNovaModel {
 
 func resolveSenseNovaModel(sender httpSender, c senseNovaCredential, requested string) (senseNovaModel, error) {
 	want := strings.ToLower(strings.TrimSpace(requested))
-	if want == "" || senseNovaModelExcluded(want) {
+	if want == "" || providerDisabled(senseNovaProvider) || senseNovaModelExcluded(want) || modelConfigDisabled(senseNovaProvider, want) {
 		return senseNovaModel{}, senseNovaUnknownModel(want, nil)
 	}
 	models, cached, err := fetchSenseNovaModels(sender, c, false)
@@ -365,6 +365,9 @@ func senseNovaModelResponse(models []senseNovaModel) pluginapi.ModelResponse {
 }
 
 func senseNovaStaticModels() pluginapi.ModelResponse {
+	if providerDisabled(senseNovaProvider) {
+		return pluginapi.ModelResponse{Provider: senseNovaProvider, Models: []pluginapi.ModelInfo{}}
+	}
 	return senseNovaModelResponse(filterSenseNovaModels(senseNovaFallbackCatalogue))
 }
 
@@ -372,6 +375,9 @@ func senseNovaModelsForAuth(req pluginapi.AuthModelRequest, sender httpSender) (
 	c, err := readSenseNovaCredential(req.StorageJSON)
 	if err != nil {
 		return pluginapi.ModelResponse{}, pluginabi.NewError("invalid_auth", "invalid SenseNova credential", http.StatusUnauthorized)
+	}
+	if providerDisabled(senseNovaProvider) {
+		return pluginapi.ModelResponse{Provider: senseNovaProvider, Models: []pluginapi.ModelInfo{}}, nil
 	}
 	models, _, err := fetchSenseNovaModels(sender, c, false)
 	if err != nil {

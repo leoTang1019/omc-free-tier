@@ -42,6 +42,11 @@ plugins:
       # priority and no other provider serves the model.
       exclude_models: []
       # exclude_models: [gpt-6-luna, gemini-3.8-flash]
+      # Provider instances disabled at routing time. Credentials and settings stay
+      # intact; disabled providers publish no models and reject execution.
+      disabled_providers: []
+      # Provider-scoped model ids disabled at routing time (provider:model).
+      disabled_models: []
       # Optional server-side automation (off by default). See docs/AUTOMATION.md.
       automation:
         enabled: false
@@ -65,6 +70,17 @@ plugins:
 
 The optional automation scheduler (check-in, task-center claiming, growth rewards, and
 the management API) is documented in [AUTOMATION.md](AUTOMATION.md).
+
+The plugin also registers an authenticated **OMC Free Tier 控制台** page in CPA's
+plugin pages sidebar (`/v0/resource/plugins/omc-free-tier/automation`). It manages
+multiple WorkBuddy / WorkBuddy AI OAuth accounts, multiple SenseNova API keys, the
+single OpenCode Zen Free keyless credential, per-provider enable/disable switches,
+per-model enable/disable switches, provider settings, and the WorkBuddy automation
+scheduler. Provider and model switches update `disabled_providers` and
+`disabled_models` (or the existing per-provider `exclude_models` lists) through
+CPA's configuration API and take effect after the plugin hot reload. The console
+reads model metadata from `GET /v0/management/plugins/omc-free-tier/models` and
+never returns tokens or API keys.
 
 Use CPA's plugin store to install `omc-free-tier`, or call:
 
@@ -169,7 +185,7 @@ header. Do not put the key in a URL. Use the URL returned by CPA to complete the
 sign-in in the browser. A request without that header cannot initiate a flow.
 Public plugin resources serve only the static `logo.png`, `workbuddy.svg`,
 `codebuddy-color.svg`, `zen.png`, `sensenova.png`, `omc.json` assets and the
-WorkBuddy automation page resources; other paths answer 404 and a non-GET request
+management console page resources; other paths answer 404 and a non-GET request
 answers 405. Public resources never call host callbacks or start a login.
 
 Build resolution order is: the entry the request names, then a `site` value in the

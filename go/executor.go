@@ -60,6 +60,9 @@ func prepareRequest(req pluginapi.ExecutorRequest, sender httpSender) (requestPl
 	if model == "" {
 		return plan, pluginabi.NewError("invalid_request", "model is required", 400)
 	}
+	if providerDisabled(c.Site) || modelDisabled(c.Site, model) {
+		return plan, pluginabi.NewError("unknown_model", fmt.Sprintf("WorkBuddy model %q is disabled in plugin configuration", model), 400)
+	}
 	chat, err := parseChat(req.Payload)
 	if err != nil {
 		return plan, pluginabi.NewError("invalid_request", err.Error(), 400)

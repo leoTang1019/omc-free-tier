@@ -80,8 +80,8 @@ same credential shape (`"type": "workbuddy"`) and record the issuing build in
   that credential for twelve hours.
 - Optional server-side automation (off by default) runs scheduled check-in,
   task-center acceptance/claiming and growth-center rewards with backoff, startup
-  catch-up and shared single-flight refresh rotation. It includes the
-  「WorkBuddy 自动化」 management page; see [docs/AUTOMATION.md](docs/AUTOMATION.md).
+  catch-up and shared single-flight refresh rotation. It is managed from the
+  plugin's multi-provider console; see [docs/AUTOMATION.md](docs/AUTOMATION.md).
 
 ## SenseNova free public beta
 
@@ -151,6 +151,30 @@ plugins:
 Install `omc-free-tier` from the plugin store, then use the WorkBuddy / WorkBuddy
 AI / OpenCode Zen Free OAuth cards and add SenseNova API-key auth files as above.
 
+## Management console
+
+The plugin registers an authenticated **OMC Free Tier 控制台** page in CPA's plugin
+pages sidebar (`/v0/resource/plugins/omc-free-tier/automation`). The page is a
+secret-free client over CPA's management APIs and provides:
+
+- **Overview** — provider enable/disable switches, account and model counts, and a
+  WorkBuddy automation summary.
+- **Accounts** — list, enable/disable, refresh and delete credentials for every
+  provider in the bundle, plus OAuth sign-in for WorkBuddy, WorkBuddy AI and
+  OpenCode Zen Free and an API-key form for multiple SenseNova keys.
+- **Models** — inspect the known model catalogue for every provider and enable or
+  disable individual models, or all models of a provider. Changes save to
+  `disabled_models` / `exclude_models` and are applied through CPA's hot reload.
+- **Settings** — edit WorkBuddy concurrency and client versions, SenseNova
+  concurrency and base URL, and OpenCode Zen concurrency and version.
+- **WorkBuddy automation** — the existing scheduler, manual run controls, account
+  status and run ledger.
+
+WorkBuddy, WorkBuddy AI and SenseNova support any number of accounts or keys.
+OpenCode Zen Free has one shared keyless credential; adding it again replaces that
+credential. Provider and model switches keep credentials and configuration intact
+and only stop the plugin from publishing or executing the selected provider/model.
+
 > Upgrading from `omc-workbuddy-oauth`? The plugin/store identifier and config key
 > changed to `omc-free-tier`. Existing `"type": "workbuddy"` auth files remain
 > valid; move the old WorkBuddy settings under `plugins.configs.omc-free-tier`.
@@ -167,6 +191,8 @@ settings live in nested objects:
 | `app_version` | string | `5.9.3` | WorkBuddy desktop version claimed in `User-Agent` |
 | `cli_version` | string | `2.165.0` | WorkBuddy CLI version claimed in `User-Agent` |
 | `exclude_models` | array | `[]` | WorkBuddy model IDs never advertised |
+| `disabled_providers` | array | `[]` | Provider instances disabled at routing time: `workbuddy`, `workbuddy-ai`, `sensenova`, `opencode-zen-free` |
+| `disabled_models` | array | `[]` | Provider-scoped model IDs disabled at routing time, written as `provider:model` (for example `sensenova:glm-5.3`) |
 | `automation` | object | disabled | WorkBuddy check-in / task-center / growth automation; see [docs/AUTOMATION.md](docs/AUTOMATION.md) |
 | `opencode_zen.max_concurrency` | integer | `2` | OpenCode Zen requests per credential (1–100) |
 | `opencode_zen.opencode_version` | string | `2.2.5` | Minimum OpenCode version claimed in `User-Agent` |
@@ -182,9 +208,9 @@ WorkBuddy refuses chats whose `User-Agent` does not start `WorkBuddy/<version>`
 
 Public plugin resources are passive GET-only bytes: `logo.png`, `workbuddy.svg`,
 `codebuddy-color.svg`, `zen.png`, `sensenova.png`, the optional `omc.json`
-declaration, and the WorkBuddy automation page (`automation`,
-`automation.css`, `automation.js`). They cannot start a login, read an auth
-directory, call a host callback, or act on query parameters.
+declaration, and the management console page (`automation`, `automation.css`,
+`automation.js`). They cannot start a login, read an auth directory, call a host
+callback, or act on query parameters.
 
 OAuth starts, polling and session management use CPA's authenticated management
 API. Automation status is served only behind authenticated management routes.
@@ -241,7 +267,7 @@ assets/zen.png              OpenCode Zen mark
 assets/sensenova.png        SenseNova mark
 go/                         Shared plugin dispatch, WorkBuddy and SenseNova providers, tests
 go/internal/opencodezen/    OpenCode Zen provider, discovery, request shaping and tests
-go/assets/                  Embedded artwork, omc.json and automation UI
+go/assets/                  Embedded artwork, omc.json and management console UI
 go/automation/              Provider-agnostic automation engine
 docs/USAGE.md               Operator installation and troubleshooting
 docs/AUTOMATION.md          WorkBuddy automation guide

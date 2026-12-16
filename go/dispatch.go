@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -12,7 +13,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-var pluginVersion = "0.4.0"
+var pluginVersion = "0.5.0"
 
 type rpcAuthStart struct {
 	pluginapi.AuthLoginStartRequest
@@ -99,6 +100,8 @@ func registration() any {
 				{Name: "app_version", Type: pluginapi.ConfigFieldTypeString, Default: defaultAppVersion, Description: "WorkBuddy desktop version the client claims in its User-Agent (default 5.9.3). WorkBuddy refuses a chat that does not name a WorkBuddy client."},
 				{Name: "cli_version", Type: pluginapi.ConfigFieldTypeString, Default: defaultCLIVersion, Description: "WorkBuddy CLI version the client claims in its User-Agent (default 2.165.0)."},
 				{Name: "exclude_models", Type: pluginapi.ConfigFieldTypeArray, Default: []string{}, Description: "WorkBuddy model ids this plugin never advertises, even if the account's product config lists them."},
+				{Name: "disabled_providers", Type: pluginapi.ConfigFieldTypeArray, Default: []string{}, Description: "Provider instances disabled at routing time: workbuddy, workbuddy-ai, sensenova, opencode-zen-free. Disabled providers publish no models and reject execution while their credentials and settings are kept."},
+				{Name: "disabled_models", Type: pluginapi.ConfigFieldTypeArray, Default: []string{}, Description: "Provider-scoped model ids disabled at routing time, written as provider:model (for example sensenova:glm-5.3). Merged with each provider's exclude_models list."},
 				{Name: "automation", Type: pluginapi.ConfigFieldTypeObject, Default: automationConfigFieldDefault(), Description: "WorkBuddy server-side free-service automation. When enabled, each credential runs scheduled check-in, task-center acceptance/claiming, and growth-center jobs without a desktop client. Schedules use automation.timezone (default Asia/Shanghai); state is stored under the CPA auth directory unless automation.state_dir is set."},
 				{Name: "opencode_zen", Type: pluginapi.ConfigFieldTypeObject, Default: openCodeZenConfigFieldDefault(), Description: "OpenCode Zen free tier settings: max_concurrency (default 2), opencode_version (default 2.2.5), exclude_models."},
 				{Name: "sensenova", Type: pluginapi.ConfigFieldTypeObject, Default: senseNovaConfigFieldDefault(), Description: "SenseNova public-beta free API settings: max_concurrency (default 1), base_url (default https://token.sensenova.cn/v1), exclude_models. Accounts are API-key auth files with type sensenova."},
@@ -329,6 +332,7 @@ func handleMethod(method string, raw []byte) (any, error) {
 				{"method": "GET", "path": "/plugins/" + pluginStoreID + "/automation", "description": "Automation scheduler status, schedules, and last run results."},
 				{"method": "POST", "path": "/plugins/" + pluginStoreID + "/automation/run", "description": "Run a provider/job/account automation manually."},
 				{"method": "POST", "path": "/plugins/" + pluginStoreID + "/sensenova/accounts", "description": "Save a SenseNova API key as a private auth file without echoing the key."},
+				{"method": "GET", "path": "/plugins/" + pluginStoreID + "/models", "description": "Known models and provider/model enablement state for the management console."},
 			},
 			"resources": []map[string]any{
 				{"path": "/" + pluginLogo, "menu": "", "description": "Plugin sticker mark: the plugin's face in a store."},
@@ -337,9 +341,9 @@ func handleMethod(method string, raw []byte) (any, error) {
 				{"path": "/" + zenMark, "menu": "", "description": "OpenCode Zen mark for the keyless sign-in entry."},
 				{"path": "/" + senseNovaMark, "menu": "", "description": "SenseNova provider mark."},
 				{"path": "/omc.json", "menu": "", "description": "Public, optional OMC plugin declaration."},
-				{"path": "/automation", "menu": "WorkBuddy 自动化", "description": "WorkBuddy 签到、任务中心与成长中心自动化管理页。"},
-				{"path": "/automation.css", "menu": "", "description": "Automation console stylesheet."},
-				{"path": "/automation.js", "menu": "", "description": "Automation console script."},
+				{"path": "/automation", "menu": "OMC Free Tier 控制台", "description": "多厂商账号、模型、供应商与 WorkBuddy 自动化管理页。"},
+				{"path": "/automation.css", "menu": "", "description": "Management console stylesheet."},
+				{"path": "/automation.js", "menu": "", "description": "Management console script."},
 			},
 		}, nil
 	case "management.handle":
@@ -349,6 +353,9 @@ func handleMethod(method string, raw []byte) (any, error) {
 		}
 		if isAutomationManagementPath(r.Path) {
 			return handleAutomationManagement(r.ManagementRequest)
+		}
+		if isConsoleManagementPath(r.Path) {
+			return handleConsoleManagement(r.ManagementRequest)
 		}
 		if isSenseNovaManagementPath(r.Path) {
 			return handleSenseNovaAccountManagement(r.ManagementRequest)
@@ -369,7 +376,7 @@ func handleMethod(method string, raw []byte) (any, error) {
 		)
 		switch dispatchProviderKind(r.AuthProvider, r.StorageJSON) {
 		case opencodezen.Provider():
-			v, err = opencodezen.ModelsForAuth(r.AuthModelRequest, sender)
+			v, err = openCodeZenModelsForAuth(r.AuthModelRequest, sender)
 		case senseNovaProvider:
 			v, err = senseNovaModelsForAuth(r.AuthModelRequest, sender)
 		default:
@@ -420,6 +427,9 @@ func handleMethod(method string, raw []byte) (any, error) {
 		sender := cpaSender{callbackID: r.CallbackID}
 		switch dispatchProviderKind(r.AuthProvider, r.StorageJSON) {
 		case opencodezen.Provider():
+			if err := openCodeZenDisabledModelError(r.Model); err != nil {
+				return nil, err
+			}
 			return opencodezen.Execute(r.ExecutorRequest, sender)
 		case senseNovaProvider:
 			return executeSenseNova(r.ExecutorRequest, sender)
@@ -434,6 +444,9 @@ func handleMethod(method string, raw []byte) (any, error) {
 		sender := cpaSender{callbackID: r.CallbackID}
 		switch dispatchProviderKind(r.AuthProvider, r.StorageJSON) {
 		case opencodezen.Provider():
+			if err := openCodeZenDisabledModelError(r.Model); err != nil {
+				return nil, err
+			}
 			return opencodezen.ExecuteStream(r.ExecutorRequest, r.CallbackID, r.StreamID, sender)
 		case senseNovaProvider:
 			return executeSenseNovaStream(r.ExecutorRequest, r.CallbackID, r.StreamID, sender)
@@ -464,10 +477,48 @@ func combinedStaticModels() pluginapi.ModelResponse {
 	return pluginapi.ModelResponse{
 		Registrations: []pluginapi.ProviderModels{
 			{Provider: credentialProvider, Models: staticModels().Models},
-			{Provider: opencodezen.Provider(), Models: opencodezen.StaticModels().Models},
+			{Provider: opencodezen.Provider(), Models: openCodeZenStaticModels().Models},
 			{Provider: senseNovaProvider, Models: senseNovaStaticModels().Models},
 		},
 	}
+}
+
+func filterOpenCodeZenModelResponse(v pluginapi.ModelResponse) pluginapi.ModelResponse {
+	kept := make([]pluginapi.ModelInfo, 0, len(v.Models))
+	for _, model := range v.Models {
+		if modelDisabled(opencodezen.Provider(), model.ID) {
+			continue
+		}
+		kept = append(kept, model)
+	}
+	v.Models = kept
+	return v
+}
+
+func openCodeZenModelsForAuth(req pluginapi.AuthModelRequest, sender httpSender) (pluginapi.ModelResponse, error) {
+	if providerDisabled(opencodezen.Provider()) {
+		return pluginapi.ModelResponse{Provider: opencodezen.Provider(), Models: []pluginapi.ModelInfo{}}, nil
+	}
+	v, err := opencodezen.ModelsForAuth(req, sender)
+	if err != nil {
+		return v, err
+	}
+	return filterOpenCodeZenModelResponse(v), nil
+}
+
+func openCodeZenStaticModels() pluginapi.ModelResponse {
+	if providerDisabled(opencodezen.Provider()) {
+		return pluginapi.ModelResponse{Provider: opencodezen.Provider(), Models: []pluginapi.ModelInfo{}}
+	}
+	return filterOpenCodeZenModelResponse(opencodezen.StaticModels())
+}
+
+func openCodeZenDisabledModelError(model string) error {
+	modelID := trimModelPrefix(strings.TrimSpace(model))
+	if providerDisabled(opencodezen.Provider()) || modelDisabled(opencodezen.Provider(), modelID) {
+		return pluginabi.NewError("unknown_model", fmt.Sprintf("OpenCode Zen model %q is disabled in plugin configuration", modelID), http.StatusBadRequest)
+	}
+	return nil
 }
 
 // setAuthDir records where CPA keeps auth material, for the state key and the

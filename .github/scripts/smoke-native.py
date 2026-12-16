@@ -121,13 +121,14 @@ def smoke(library, version, descriptor):
         if [entry["path"] for entry in resources] != expected_resources:
             raise ValueError("native public resources must declare exactly the expected assets and automation console")
         menus = {entry["path"]: entry.get("menu", "") for entry in resources}
-        if menus.get("/automation") != "WorkBuddy 自动化" or any(menu for path, menu in menus.items() if path != "/automation"):
-            raise ValueError("only the automation console may declare a plugin page menu")
+        if menus.get("/automation") != "OMC Free Tier 控制台" or any(menu for path, menu in menus.items() if path != "/automation"):
+            raise ValueError("only the management console may declare a plugin page menu")
         routes = management.get("routes") or []
         if [(route.get("method"), route.get("path")) for route in routes] != [
             ("GET", f"/plugins/{PLUGIN_ID}/automation"),
             ("POST", f"/plugins/{PLUGIN_ID}/automation/run"),
             ("POST", f"/plugins/{PLUGIN_ID}/sensenova/accounts"),
+            ("GET", f"/plugins/{PLUGIN_ID}/models"),
         ] or any(route.get("menu") for route in routes):
             raise ValueError("native authenticated management routes must declare automation status and run endpoints")
         prefix = f"/v0/resource/plugins/{PLUGIN_ID}"

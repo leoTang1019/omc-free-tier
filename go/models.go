@@ -273,6 +273,7 @@ func parseConfig(body []byte) ([]workbuddyModel, error) {
 
 type listingCacheEntry struct {
 	at     time.Time
+	site   string
 	models []workbuddyModel
 }
 
@@ -319,7 +320,7 @@ func fetchListing(sender httpSender, c credential, spec siteSpec, force bool) []
 	if listingCache.entries == nil {
 		listingCache.entries = map[string]listingCacheEntry{}
 	}
-	listingCache.entries[key] = listingCacheEntry{at: time.Now(), models: models}
+	listingCache.entries[key] = listingCacheEntry{at: time.Now(), site: c.Site, models: models}
 	listingCache.Unlock()
 	return offerable(c, models)
 }
@@ -365,7 +366,7 @@ func usableModels(spec siteSpec, body []byte) ([]workbuddyModel, error) {
 // as a credential-model mismatch and routes elsewhere.
 func findModel(sender httpSender, c credential, spec siteSpec, model string) (workbuddyModel, bool) {
 	want := strings.ToLower(strings.TrimSpace(model))
-	if modelExcluded(want) || modelDenied(c, want) {
+	if modelExcluded(want) || modelDisabled(c.Site, want) || modelDenied(c, want) {
 		return workbuddyModel{}, false
 	}
 	look := func(models []workbuddyModel) (workbuddyModel, bool) {
@@ -428,14 +429,27 @@ func modelResponse(models []workbuddyModel) pluginapi.ModelResponse {
 
 // staticModels publishes the shipped list for the configured fallback build.
 func staticModels() pluginapi.ModelResponse {
-	spec, ok := siteFor(getConfig().Site)
+	site := getConfig().Site
+	if providerDisabled(site) {
+		site = ""
+		for _, candidate := range sites {
+			if providerEnabled(candidate.ID) {
+				site = candidate.ID
+				break
+			}
+		}
+	}
+	if site == "" {
+		return pluginapi.ModelResponse{Provider: credentialProvider, Models: []pluginapi.ModelInfo{}}
+	}
+	spec, ok := siteFor(site)
 	if !ok {
 		spec, _ = siteFor(siteWorkBuddy)
 	}
 	models := fallbackModels(spec)
 	kept := make([]workbuddyModel, 0, len(models))
 	for _, m := range models {
-		if modelExcluded(m.Key) {
+		if modelExcluded(m.Key) || modelDisabled(site, m.Key) {
 			continue
 		}
 		kept = append(kept, m)
@@ -451,6 +465,9 @@ func modelsForAuth(req pluginapi.AuthModelRequest, sender httpSender) (pluginapi
 	spec, ok := siteFor(c.Site)
 	if !ok {
 		return pluginapi.ModelResponse{}, errors.New("invalid WorkBuddy credential")
+	}
+	if providerDisabled(c.Site) {
+		return pluginapi.ModelResponse{Provider: credentialProvider, Models: []pluginapi.ModelInfo{}}, nil
 	}
 	return modelResponse(fetchListing(sender, c, spec, false)), nil
 }
@@ -562,7 +579,7 @@ func refusedModel(message string) (model, userType string, ok bool) {
 func offerable(c credential, models []workbuddyModel) []workbuddyModel {
 	out := make([]workbuddyModel, 0, len(models))
 	for _, m := range models {
-		if modelExcluded(m.Key) || modelDenied(c, m.Key) {
+		if modelExcluded(m.Key) || modelDisabled(c.Site, m.Key) || modelDenied(c, m.Key) {
 			continue
 		}
 		out = append(out, m)

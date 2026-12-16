@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -353,6 +354,30 @@ func modelsForAuth(req pluginapi.AuthModelRequest, sender httpSender) (pluginapi
 		return pluginapi.ModelResponse{}, err
 	}
 	return modelResponse(offerable(modelSlice(discover(sender, false)))), nil
+}
+
+// catalogModels returns every known Zen model, including configured exclusions,
+// for the management console. It never performs network I/O.
+func catalogModels() []pluginapi.ModelInfo {
+	ensureStoredModels()
+	zen.mu.Lock()
+	list := modelSlice(cloneModels(zen.known))
+	zen.mu.Unlock()
+	sort.Slice(list, func(i, j int) bool {
+		return strings.ToLower(list[i].Key) < strings.ToLower(list[j].Key)
+	})
+	out := make([]pluginapi.ModelInfo, 0, len(list))
+	for _, m := range list {
+		if strings.TrimSpace(m.Key) == "" {
+			continue
+		}
+		out = append(out, modelInfo(m))
+	}
+	return out
+}
+
+func configuredExcludeModels() []string {
+	return append([]string(nil), getConfig().ExcludeModels...)
 }
 
 // findModel looks a requested model up by key, case-insensitively. A miss
