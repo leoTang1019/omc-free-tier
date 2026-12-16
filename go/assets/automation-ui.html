@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WorkBuddy 自动化</title>
+  <link rel="stylesheet" href="automation.css?v=3">
+</head>
+<body>
+  <div class="ambient" aria-hidden="true"></div>
+  <div class="busy-bar" id="busyBar" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <span>W</span>
+      </div>
+      <div class="brand-copy">
+        <div class="eyebrow">WORKBUDDY · AUTOMATION LEDGER</div>
+        <h1>自动化任务台</h1>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span id="masterPill" class="pill pill-muted">正在读取</span>
+      <button id="btnRefresh" class="btn btn-ghost" type="button">
+        <span class="btn-icon" aria-hidden="true">↻</span><span>刷新</span>
+      </button>
+      <button id="btnRunAll" class="btn btn-primary" type="button" disabled>
+        <span class="btn-icon" aria-hidden="true">▶</span><span>运行全部任务</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="shell">
+    <div id="banner" class="banner" role="status" aria-live="polite" hidden></div>
+
+    <section id="keyGate" class="gate" hidden>
+      <div class="gate-card">
+        <div class="eyebrow">AUTHENTICATION REQUIRED</div>
+        <h2>需要 CPA 管理密钥</h2>
+        <p class="gate-copy">本页面通过 CPA 受认证管理接口读取自动化状态。若当前面板已勾选“记住密码”，会自动复用；否则请在此输入一次。</p>
+        <form id="keyForm" class="key-form">
+          <label class="sr-only" for="keyInput">CPA 管理密钥</label>
+          <input id="keyInput" type="password" autocomplete="off" spellcheck="false" placeholder="填入 CPA 管理密钥（remote-management.secret-key）">
+          <button class="btn btn-primary" type="submit">验证并进入</button>
+        </form>
+        <p class="fineprint">密钥仅保存在当前标签页会话中，不会写入日志或发送到第三方。</p>
+      </div>
+    </section>
+
+    <div id="appContent" hidden>
+      <section class="stat-grid" id="statGrid" aria-label="概览"></section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <div class="eyebrow">SCHEDULE &amp; CONTROL</div>
+            <h2>任务与调度</h2>
+          </div>
+          <div class="panel-actions">
+            <span id="dirtyHint" class="dirty-hint" hidden>有未保存修改</span>
+            <button id="btnReloadDraft" class="btn btn-ghost btn-sm" type="button">还原</button>
+            <button id="btnSave" class="btn btn-primary" type="button">保存调度</button>
+          </div>
+        </div>
+        <div id="schedulerControls" class="scheduler-controls"></div>
+        <div id="jobCards" class="job-grid"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <div class="eyebrow">MANAGED ACCOUNTS</div>
+            <h2>托管账号</h2>
+          </div>
+          <div id="accountHint" class="hint"></div>
+        </div>
+        <div id="accountList" class="account-list"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <div class="eyebrow">ACTIVITY LOG</div>
+            <h2>最近执行记录</h2>
+          </div>
+          <span id="lastRefresh" class="hint"></span>
+        </div>
+        <div class="table-wrap">
+          <table class="run-table" id="runTable">
+            <thead>
+              <tr>
+                <th>时间</th>
+                <th>账号</th>
+                <th>任务</th>
+                <th>结果</th>
+                <th>摘要</th>
+                <th class="num">积分</th>
+              </tr>
+            </thead>
+            <tbody id="runTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <noscript>
+      <div class="noscript">此管理页面需要启用 JavaScript。</div>
+    </noscript>
+  </main>
+
+  <footer class="page-footer">
+    <span>OMC WorkBuddy OAuth · 自动化控制台</span>
+    <span>所有结果显示均来自 CPA 受认证管理接口</span>
+  </footer>
+
+  <script src="automation.js?v=3" defer></script>
+</body>
+</html>

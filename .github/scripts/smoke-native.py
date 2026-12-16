@@ -108,8 +108,12 @@ def smoke(library, version, descriptor):
                 raise ValueError(f"native {method} must stay on the workbuddy provider key")
         management = rpc("management.register", {})
         resources = management["resources"]
-        if [entry["path"] for entry in resources] != ["/logo.png", "/workbuddy.svg", "/codebuddy-color.svg", "/omc.json"] or any(entry["menu"] for entry in resources):
-            raise ValueError("native public resources must be exactly four passive assets with no menu")
+        expected_resources = ["/logo.png", "/workbuddy.svg", "/codebuddy-color.svg", "/omc.json", "/automation", "/automation.css", "/automation.js"]
+        if [entry["path"] for entry in resources] != expected_resources:
+            raise ValueError("native public resources must declare exactly the expected assets and automation console")
+        menus = {entry["path"]: entry.get("menu", "") for entry in resources}
+        if menus.get("/automation") != "WorkBuddy 自动化" or any(menu for path, menu in menus.items() if path != "/automation"):
+            raise ValueError("only the automation console may declare a plugin page menu")
         routes = management.get("routes") or []
         if [(route.get("method"), route.get("path")) for route in routes] != [
             ("GET", f"/plugins/{PLUGIN_ID}/automation"),
@@ -119,6 +123,9 @@ def smoke(library, version, descriptor):
         prefix = f"/v0/resource/plugins/{PLUGIN_ID}"
         assets = {name: ((ROOT / "go" / "assets" / name).read_bytes(), content_type) for name, content_type in ASSETS}
         assets["omc.json"] = (descriptor, "application/json; charset=utf-8")
+        assets["automation"] = ((ROOT / "go" / "assets" / "automation-ui.html").read_bytes(), "text/html; charset=utf-8")
+        assets["automation.css"] = ((ROOT / "go" / "assets" / "automation-ui.css").read_bytes(), "text/css; charset=utf-8")
+        assets["automation.js"] = ((ROOT / "go" / "assets" / "automation-ui.js").read_bytes(), "application/javascript; charset=utf-8")
         probes = 0
         for name, (expected, content_type) in assets.items():
             path = f"{prefix}/{name}"
@@ -126,6 +133,10 @@ def smoke(library, version, descriptor):
                 response = rpc("management.handle", {"Method": "GET", "Path": path, "Query": query, "Headers": {"Authorization": ["Bearer synthetic"]}, "Body": base64.b64encode(b"synthetic body").decode(), "host_callback_id": "untrusted-callback"})
                 if response["StatusCode"] != 200 or response["Headers"].get("Content-Type") != [content_type] or response["Headers"].get("Location") or base64.b64decode(response["Body"], validate=True) != expected:
                     raise ValueError(f"native static resource failed: {name}")
+                if name == "automation":
+                    csp = " ".join((response["Headers"].get("Content-Security-Policy") or []))
+                    if "script-src 'self'" not in csp or "connect-src 'self'" not in csp:
+                        raise ValueError("automation console CSP must keep scripts and connections same-origin")
                 probes += 1
             for method in ("", "get", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE", "CONNECT", "UNKNOWN"):
                 response = rpc("management.handle", {"Method": method, "Path": path})

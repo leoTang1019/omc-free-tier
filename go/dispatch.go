@@ -10,7 +10,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-var pluginVersion = "0.2.0"
+var pluginVersion = "0.3.2"
 
 type rpcAuthStart struct {
 	pluginapi.AuthLoginStartRequest
@@ -179,6 +179,9 @@ func handleMethod(method string, raw []byte) (any, error) {
 				{"path": "/" + workbuddyMark, "menu": "", "description": "WorkBuddy mark for the China build's sign-in entry."},
 				{"path": "/" + aiLogo, "menu": "", "description": "CodeBuddy mark for the WorkBuddy AI sign-in entry."},
 				{"path": "/omc.json", "menu": "", "description": "Public, optional OMC plugin declaration."},
+				{"path": "/automation", "menu": "WorkBuddy 自动化", "description": "WorkBuddy 签到、任务中心与成长中心自动化管理页。"},
+				{"path": "/automation.css", "menu": "", "description": "Automation console stylesheet."},
+				{"path": "/automation.js", "menu": "", "description": "Automation console script."},
 			},
 		}, nil
 	case "management.handle":

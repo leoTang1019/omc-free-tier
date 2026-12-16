@@ -9,6 +9,10 @@ import (
 
 const pluginStoreID = "omc-workbuddy-oauth"
 const resourcePrefix = "/v0/resource/plugins/" + pluginStoreID
+const automationPageName = "automation"
+const automationPagePath = resourcePrefix + "/" + automationPageName
+const automationCSSPath = resourcePrefix + "/automation.css"
+const automationJSPath = resourcePrefix + "/automation.js"
 
 // publicAssetBaseURL is the published location of the same artwork the resource
 // routes serve. OAuth entry logos use it because a panel reads a plugin logo as a
@@ -36,6 +40,15 @@ var workbuddyLogo []byte
 //go:embed assets/codebuddy-color.svg
 var codebuddyLogo []byte
 
+//go:embed assets/automation-ui.html
+var automationPageHTML []byte
+
+//go:embed assets/automation-ui.css
+var automationPageCSS []byte
+
+//go:embed assets/automation-ui.js
+var automationPageJS []byte
+
 // resourceAssetURL is the public address of one embedded mark. Only the names
 // registered below are addressable, so the set of URLs the plugin can publish stays
 // equal to the set of bytes it ships.
@@ -54,6 +67,7 @@ func handleManagementResource(req pluginapi.ManagementRequest) (pluginapi.Manage
 	var body []byte
 	contentType := "image/svg+xml"
 	cacheControl := "public, max-age=86400"
+	csp := "default-src 'none'; style-src 'unsafe-inline'"
 	switch req.Path {
 	case resourcePrefix + "/" + pluginLogo:
 		body = pluginLogoPNG
@@ -65,6 +79,19 @@ func handleManagementResource(req pluginapi.ManagementRequest) (pluginapi.Manage
 	case omcResourcePath:
 		body = []byte(omcDescriptorJSON)
 		contentType = "application/json; charset=utf-8"
+		cacheControl = "no-cache"
+	case automationPagePath:
+		body = automationPageHTML
+		contentType = "text/html; charset=utf-8"
+		cacheControl = "no-cache"
+		csp = "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'"
+	case automationCSSPath:
+		body = automationPageCSS
+		contentType = "text/css; charset=utf-8"
+		cacheControl = "no-cache"
+	case automationJSPath:
+		body = automationPageJS
+		contentType = "application/javascript; charset=utf-8"
 		cacheControl = "no-cache"
 	default:
 		return pluginapi.ManagementResponse{StatusCode: http.StatusNotFound, Body: []byte("not found")}, nil
@@ -82,7 +109,7 @@ func handleManagementResource(req pluginapi.ManagementRequest) (pluginapi.Manage
 			"Content-Type":            {contentType},
 			"Cache-Control":           {cacheControl},
 			"X-Content-Type-Options":  {"nosniff"},
-			"Content-Security-Policy": {"default-src 'none'; style-src 'unsafe-inline'"},
+			"Content-Security-Policy": {csp},
 		},
 		Body: append([]byte(nil), body...),
 	}, nil

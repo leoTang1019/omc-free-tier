@@ -112,7 +112,8 @@ not available: the plugin runs inside CPA on a server and reads no client files.
   task-center acceptance and reward claiming, and growth-center rewards (Buddy travel,
   gift/compensation, makeup card, streak redemption, lottery) for every credential, with
   multi-account support, startup catch-up, retry backoff and single-flight token rotation
-  shared with the host — no desktop client required. The provider-agnostic engine is ready
+  shared with the host, plus a built-in sidebar management console for status, manual runs,
+  schedules and per-account diagnostics — no desktop client required. The provider-agnostic engine is ready
   for other vendors' free services. See [docs/AUTOMATION.md](docs/AUTOMATION.md).
 - Error mapping that keeps a lapsed sign-in, an entitlement, a rate limit and an
   unapproved-channel refusal on their own status codes instead of folding them into

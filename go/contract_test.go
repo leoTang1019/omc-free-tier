@@ -270,6 +270,47 @@ func TestManagementServesPublishedBytes(t *testing.T) {
 	if document["plugin_id"] != pluginStoreID || document["plugin_version"] != pluginVersion {
 		t.Fatalf("declaration = %v", document)
 	}
+	for _, tc := range []struct {
+		path        string
+		want        []byte
+		contentType string
+	}{
+		{automationPagePath, automationPageHTML, "text/html; charset=utf-8"},
+		{automationCSSPath, automationPageCSS, "text/css; charset=utf-8"},
+		{automationJSPath, automationPageJS, "application/javascript; charset=utf-8"},
+	} {
+		resp, err := handleMethod("management.handle", mustJSON(t, map[string]any{
+			"Method": http.MethodGet,
+			"Path":   tc.path,
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := resp.(pluginapi.ManagementResponse)
+		if got.StatusCode != http.StatusOK || !bytes.Equal(got.Body, tc.want) || got.Headers.Get("Content-Type") != tc.contentType {
+			t.Fatalf("%s: status=%d type=%q bytes=%d", tc.path, got.StatusCode, got.Headers.Get("Content-Type"), len(got.Body))
+		}
+		if tc.path == automationPagePath {
+			csp := got.Headers.Get("Content-Security-Policy")
+			if !bytes.Contains([]byte(csp), []byte("script-src 'self'")) || !bytes.Contains([]byte(csp), []byte("connect-src 'self'")) {
+				t.Fatalf("automation page CSP = %q", csp)
+			}
+		}
+	}
+	registered, err := handleMethod("management.register", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resources := registered.(map[string]any)["resources"].([]map[string]any)
+	foundMenu := false
+	for _, resource := range resources {
+		if resource["path"] == "/automation" {
+			foundMenu = resource["menu"] == "WorkBuddy 自动化"
+		}
+	}
+	if !foundMenu {
+		t.Fatalf("management.register resources = %+v", resources)
+	}
 }
 
 func TestManagementRejectsWritesAndUnknownPaths(t *testing.T) {
@@ -280,6 +321,10 @@ func TestManagementRejectsWritesAndUnknownPaths(t *testing.T) {
 	resp, _ = handleMethod("management.handle", mustJSON(t, map[string]any{"Method": http.MethodGet, "Path": resourcePrefix + "/other.svg"}))
 	if got := resp.(pluginapi.ManagementResponse); got.StatusCode != http.StatusNotFound {
 		t.Fatalf("unknown path = %+v", got)
+	}
+	resp, _ = handleMethod("management.handle", mustJSON(t, map[string]any{"Method": http.MethodPost, "Path": automationPagePath}))
+	if got := resp.(pluginapi.ManagementResponse); got.StatusCode != http.StatusMethodNotAllowed || got.Headers.Get("Allow") != http.MethodGet {
+		t.Fatalf("automation page write = %+v", got)
 	}
 }
 
