@@ -7,7 +7,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-const pluginStoreID = "omc-workbuddy-oauth"
+const pluginStoreID = "omc-free-tier"
 const resourcePrefix = "/v0/resource/plugins/" + pluginStoreID
 const automationPageName = "automation"
 const automationPagePath = resourcePrefix + "/" + automationPageName
@@ -17,7 +17,7 @@ const automationJSPath = resourcePrefix + "/automation.js"
 // publicAssetBaseURL is the published location of the same artwork the resource
 // routes serve. OAuth entry logos use it because a panel reads a plugin logo as a
 // document, and the store manifests are URLs too.
-const publicAssetBaseURL = "https://raw.githubusercontent.com/omc-community/omc-workbuddy-oauth/refs/heads/main/assets/"
+const publicAssetBaseURL = "https://raw.githubusercontent.com/omc-community/omc-free-tier/refs/heads/main/assets/"
 
 // pluginLogo is the plugin's own face in a store: the OMC sticker that pairs the
 // WorkBuddy mark with the plugin badge. It is not a provider mark, so it never stands
@@ -26,6 +26,13 @@ const pluginLogo = "logo.png"
 
 // workbuddyMark is the China build's own mark, carried by its sign-in card.
 const workbuddyMark = "workbuddy.svg"
+
+// zenMark is OpenCode Zen's own mark, carried by its keyless sign-in card.
+const zenMark = "zen.png"
+
+// senseNovaMark is SenseNova's mark, published for diagnostics and future
+// account-management surfaces. SenseNova uses API-key auth files, not OAuth.
+const senseNovaMark = "sensenova.png"
 
 // aiLogo is the international build's card. It carries CodeBuddy's mark, because
 // that build's own assets are served from CodeBuddy's hosts.
@@ -39,6 +46,12 @@ var workbuddyLogo []byte
 
 //go:embed assets/codebuddy-color.svg
 var codebuddyLogo []byte
+
+//go:embed assets/zen.png
+var zenLogoPNG []byte
+
+//go:embed assets/sensenova.png
+var senseNovaLogoPNG []byte
 
 //go:embed assets/automation-ui.html
 var automationPageHTML []byte
@@ -55,6 +68,8 @@ var automationPageJS []byte
 func resourceAssetURL(name string) string {
 	switch name {
 	case pluginLogo, workbuddyMark, aiLogo:
+		return publicAssetBaseURL + name
+	case zenMark, senseNovaMark:
 		return publicAssetBaseURL + name
 	default:
 		return ""
@@ -76,6 +91,12 @@ func handleManagementResource(req pluginapi.ManagementRequest) (pluginapi.Manage
 		body = workbuddyLogo
 	case resourcePrefix + "/" + aiLogo:
 		body = codebuddyLogo
+	case resourcePrefix + "/" + zenMark:
+		body = zenLogoPNG
+		contentType = "image/png"
+	case resourcePrefix + "/" + senseNovaMark:
+		body = senseNovaLogoPNG
+		contentType = "image/png"
 	case omcResourcePath:
 		body = []byte(omcDescriptorJSON)
 		contentType = "application/json; charset=utf-8"

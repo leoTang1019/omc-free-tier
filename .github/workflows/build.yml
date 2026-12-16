@@ -13,7 +13,7 @@ permissions:
   contents: write
 
 env:
-  PLUGIN_ID: omc-workbuddy-oauth
+  PLUGIN_ID: omc-free-tier
 
 jobs:
   test:

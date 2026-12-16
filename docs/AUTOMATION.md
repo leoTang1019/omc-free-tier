@@ -54,7 +54,7 @@ WorkBuddy，并预留了后续添加其它厂商免费服务（例如 Qoder、Tr
 ## 前端管理页面
 
 插件在 CPA 的「插件页面」侧边栏注册了 **WorkBuddy 自动化** 管理页
-（资源路径 `/v0/resource/plugins/omc-workbuddy-oauth/automation`，样式与脚本同源提供）：
+（资源路径 `/v0/resource/plugins/omc-free-tier/automation`，样式与脚本同源提供）：
 
 - **概览**：调度运行状态、下次计划执行时间、托管账号数量、最近执行成功/跳过/失败统计。
 - **任务与调度**：启停自动调度、设置时区、账号间隔、启动补跑，编辑 `checkin` / `tasks` /
@@ -70,12 +70,12 @@ WorkBuddy，并预留了后续添加其它厂商免费服务（例如 Qoder、Tr
 
 ## 配置
 
-在 CPA 的 `plugins.configs.omc-workbuddy-oauth` 下增加 `automation`：
+在 CPA 的 `plugins.configs.omc-free-tier` 下增加 `automation`：
 
 ```yaml
 plugins:
   configs:
-    omc-workbuddy-oauth:
+    omc-free-tier:
       enabled: true
       automation:
         enabled: true
@@ -132,7 +132,7 @@ automation:
 ### 查询状态
 
 ```http
-GET /v0/management/plugins/omc-workbuddy-oauth/automation
+GET /v0/management/plugins/omc-free-tier/automation
 ```
 
 返回示例（敏感字段已省略）：
@@ -180,7 +180,7 @@ GET /v0/management/plugins/omc-workbuddy-oauth/automation
 ### 手动触发
 
 ```http
-POST /v0/management/plugins/omc-workbuddy-oauth/automation/run
+POST /v0/management/plugins/omc-free-tier/automation/run
 Content-Type: application/json
 
 {

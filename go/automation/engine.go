@@ -84,7 +84,7 @@ func NewEngine(source CredentialSource, providers []Provider, opts Options) (*En
 		if err != nil || strings.TrimSpace(base) == "" {
 			base = os.TempDir()
 		}
-		stateDir = filepath.Join(base, "omc-workbuddy-oauth")
+		stateDir = filepath.Join(base, "omc-free-tier")
 	}
 	store, err := NewStore(stateDir)
 	if err != nil {

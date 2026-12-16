@@ -1,4 +1,4 @@
-module github.com/omc-community/omc-workbuddy-oauth
+module github.com/omc-community/omc-free-tier
 
 go 1.27.1
 

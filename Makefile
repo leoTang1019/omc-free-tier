@@ -1,4 +1,4 @@
-PLUGIN_ID ?= omc-workbuddy-oauth
+PLUGIN_ID ?= omc-free-tier
 VERSION ?= $(shell python3 .github/scripts/release_metadata.py)
 GOOS ?= $(shell go env GOOS)
 GOARCH ?= $(shell go env GOARCH)

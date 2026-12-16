@@ -25,13 +25,13 @@ func TestRegistrationContract(t *testing.T) {
 		t.Fatalf("schema = %v", reg["schema_version"])
 	}
 	meta := reg["metadata"].(pluginapi.Metadata)
-	if meta.Name != "OMC WorkBuddy OAuth" || meta.Version != pluginVersion {
+	if meta.Name != "OMC Free Tier" || meta.Version != pluginVersion {
 		t.Fatalf("metadata = %+v", meta)
 	}
 	if meta.Logo != publicAssetBaseURL+pluginLogo {
 		t.Fatalf("logo = %q", meta.Logo)
 	}
-	if len(meta.ConfigFields) != 6 {
+	if len(meta.ConfigFields) != 8 {
 		t.Fatalf("config fields = %+v", meta.ConfigFields)
 	}
 	for _, field := range meta.ConfigFields {
@@ -41,6 +41,8 @@ func TestRegistrationContract(t *testing.T) {
 	}
 	var exclude *pluginapi.ConfigField
 	var automationField *pluginapi.ConfigField
+	var zenField *pluginapi.ConfigField
+	var senseNovaField *pluginapi.ConfigField
 	for i := range meta.ConfigFields {
 		if meta.ConfigFields[i].Name == "exclude_models" {
 			exclude = &meta.ConfigFields[i]
@@ -48,12 +50,24 @@ func TestRegistrationContract(t *testing.T) {
 		if meta.ConfigFields[i].Name == "automation" {
 			automationField = &meta.ConfigFields[i]
 		}
+		if meta.ConfigFields[i].Name == "opencode_zen" {
+			zenField = &meta.ConfigFields[i]
+		}
+		if meta.ConfigFields[i].Name == "sensenova" {
+			senseNovaField = &meta.ConfigFields[i]
+		}
 	}
 	if exclude == nil || exclude.Type != pluginapi.ConfigFieldTypeArray {
 		t.Fatalf("exclude_models field = %+v", exclude)
 	}
 	if automationField == nil || automationField.Type != pluginapi.ConfigFieldTypeObject {
 		t.Fatalf("automation field = %+v", automationField)
+	}
+	if zenField == nil || zenField.Type != pluginapi.ConfigFieldTypeObject {
+		t.Fatalf("opencode_zen field = %+v", zenField)
+	}
+	if senseNovaField == nil || senseNovaField.Type != pluginapi.ConfigFieldTypeObject {
+		t.Fatalf("sensenova field = %+v", senseNovaField)
 	}
 	caps := reg["capabilities"].(map[string]any)
 	if caps["executor_input_formats"].([]string)[0] != "openai" || caps["executor_output_formats"].([]string)[0] != "openai" {
@@ -64,38 +78,42 @@ func TestRegistrationContract(t *testing.T) {
 	}
 }
 
-func TestAuthIdentifierPublishesTwoEntries(t *testing.T) {
+func TestAuthIdentifierPublishesOAuthEntries(t *testing.T) {
 	out, err := handleMethod("auth.identifier", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := out.(map[string]any)
-	if got["identifier"] != credentialProvider || got["credential_providers"].([]string)[0] != credentialProvider {
+	if got["identifier"] != credentialProvider {
 		t.Fatalf("identifier = %v", got)
 	}
+	providers := got["credential_providers"].([]string)
+	if !reflect.DeepEqual(providers, []string{credentialProvider, senseNovaProvider, "opencode-zen-free"}) {
+		t.Fatalf("credential_providers = %v", providers)
+	}
 	ids := got["identifiers"].([]string)
-	if len(ids) != 2 || ids[0] != siteWorkBuddy || ids[1] != siteWorkBuddyAI {
+	if !reflect.DeepEqual(ids, []string{siteWorkBuddy, siteWorkBuddyAI, "opencode-zen-free"}) {
 		t.Fatalf("identifiers = %v", ids)
 	}
 	entries := got["entries"].([]pluginapi.AuthProviderEntry)
-	if len(entries) != 2 {
+	if len(entries) != 3 {
 		t.Fatalf("entries = %v", entries)
 	}
-	if entries[0].Identifier != siteWorkBuddy || entries[0].Name != "WorkBuddy" || entries[1].Name != "WorkBuddy AI" {
+	if entries[0].Identifier != siteWorkBuddy || entries[0].Name != "WorkBuddy" || entries[1].Name != "WorkBuddy AI" || entries[2].Name != "OpenCode Zen Free" {
 		t.Fatalf("entries = %+v", entries)
 	}
-	if entries[0].Logo == entries[1].Logo {
-		t.Fatal("the two entries share one logo")
+	if entries[0].Logo == entries[1].Logo || entries[0].Logo == entries[2].Logo || entries[1].Logo == entries[2].Logo {
+		t.Fatal("OAuth entries share one logo")
 	}
-	if entries[0].Logo != publicAssetBaseURL+"workbuddy.svg" || entries[1].Logo != publicAssetBaseURL+"codebuddy-color.svg" {
-		t.Fatalf("logos = %q %q", entries[0].Logo, entries[1].Logo)
+	if entries[0].Logo != publicAssetBaseURL+"workbuddy.svg" || entries[1].Logo != publicAssetBaseURL+"codebuddy-color.svg" || entries[2].Logo != publicAssetBaseURL+"zen.png" {
+		t.Fatalf("logos = %q %q %q", entries[0].Logo, entries[1].Logo, entries[2].Logo)
 	}
 	for _, method := range []string{"executor.identifier", "quota.identifier"} {
 		out, err := handleMethod(method, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if out.(map[string]string)["identifier"] != credentialProvider {
+		if out.(map[string]string)["identifier"] != senseNovaProvider {
 			t.Fatalf("%s = %v", method, out)
 		}
 	}
@@ -238,7 +256,7 @@ func TestParseAuthRejectsForeignFiles(t *testing.T) {
 }
 
 func TestManagementServesPublishedBytes(t *testing.T) {
-	for name, contentType := range map[string]string{"logo.png": "image/png", "workbuddy.svg": "image/svg+xml", "codebuddy-color.svg": "image/svg+xml"} {
+	for name, contentType := range map[string]string{"logo.png": "image/png", "workbuddy.svg": "image/svg+xml", "codebuddy-color.svg": "image/svg+xml", "zen.png": "image/png", "sensenova.png": "image/png"} {
 		want, err := os.ReadFile("../assets/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -331,7 +349,7 @@ func TestManagementRejectsWritesAndUnknownPaths(t *testing.T) {
 func TestEmbeddedAssetsMatchPublishedOnes(t *testing.T) {
 	// The declaration is authored where the plugin embeds it; the three marks are
 	// published from assets/ and embedded from go/assets/.
-	for _, name := range []string{"logo.png", "workbuddy.svg", "codebuddy-color.svg"} {
+	for _, name := range []string{"logo.png", "workbuddy.svg", "codebuddy-color.svg", "zen.png", "sensenova.png"} {
 		published, err := os.ReadFile("../assets/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -352,6 +370,8 @@ func TestConfigurationValidation(t *testing.T) {
 		"site: workbuddy-ai",
 		"site: workbuddy\nmax_concurrency: 5",
 		"app_version: 5.10.0\ncli_version: 2.200.0",
+		"opencode_zen:\n  max_concurrency: 4\n  opencode_version: 2.2.6",
+		"sensenova:\n  max_concurrency: 2\n  base_url: https://token.sensenova.cn/v1",
 	}
 	for _, raw := range valid {
 		if err := configure([]byte(raw)); err != nil {
@@ -364,6 +384,9 @@ func TestConfigurationValidation(t *testing.T) {
 		"max_concurrency: 101",
 		"app_version: \"\"",
 		"cli_version: 2.165.0 ; rm -rf /",
+		"opencode_zen:\n  max_concurrency: 0",
+		"sensenova:\n  max_concurrency: 0",
+		"sensenova:\n  base_url: ftp://token.sensenova.cn/v1",
 	}
 	for _, raw := range invalid {
 		if err := configure([]byte(raw)); err == nil {

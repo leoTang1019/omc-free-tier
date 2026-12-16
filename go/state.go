@@ -20,6 +20,11 @@ import (
 // carried in CPA's opaque state: WorkBuddy mints it, so it cannot be derived.
 const maxStateLength = 128
 
+const (
+	stateKeyFileName       = ".omc-free-tier-state.key"
+	legacyStateKeyFileName = ".workbuddy-oauth-state.key"
+)
+
 // loginState is the small amount of flow context CPA's opaque state carries
 // between auth.login.start and auth.login.poll.
 type loginState struct {
@@ -39,8 +44,19 @@ func loadStateKey(authDir string) ([]byte, error) {
 	if err := os.MkdirAll(authDir, 0700); err != nil {
 		return nil, errors.New("cannot create auth directory")
 	}
-	path := filepath.Join(authDir, ".workbuddy-oauth-state.key")
+	path := filepath.Join(authDir, stateKeyFileName)
 	key, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		// Keep an existing WorkBuddy-only installation's sealed pending flows
+		// readable after the multi-provider rename; new installations use the
+		// neutral filename.
+		if legacy, legacyErr := os.ReadFile(filepath.Join(authDir, legacyStateKeyFileName)); legacyErr == nil {
+			if len(legacy) != 32 {
+				return nil, errors.New("invalid state encryption key")
+			}
+			return legacy, nil
+		}
+	}
 	if err == nil {
 		if len(key) != 32 {
 			return nil, errors.New("invalid state encryption key")

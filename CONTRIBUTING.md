@@ -1,8 +1,10 @@
-# Contributing to OMC WorkBuddy OAuth
+# Contributing to OMC Free Tier
 
-`omc-workbuddy-oauth` is part of the [Oh-My-CPA](https://github.com/WizisCool/oh-my-cpa)
-ecosystem. It provides native WorkBuddy and WorkBuddy AI OAuth sign-in, model
-discovery, OpenAI-compatible execution, and normalized quota for CLIProxyAPI (CPA).
+`omc-free-tier` is part of the [Oh-My-CPA](https://github.com/WizisCool/oh-my-cpa)
+ecosystem. It is a multi-provider free-tier plugin for CLIProxyAPI (CPA), covering
+WorkBuddy and WorkBuddy AI OAuth, SenseNova API-key accounts, and OpenCode Zen Free
+keyless access, with model discovery, OpenAI-compatible execution and normalized
+quota metadata.
 
 We welcome issues, feedback, and pull requests. Please adhere to the ecosystem
 standards described below.
@@ -31,7 +33,7 @@ GOPROXY=off GOSUMDB=off go test ./...
 GOPROXY=off GOSUMDB=off go vet ./...
 
 # Build the native shared library for your current platform
-CGO_ENABLED=1 go build -buildmode=c-shared -o ../build/omc-workbuddy-oauth.so .
+CGO_ENABLED=1 go build -buildmode=c-shared -o ../build/omc-free-tier.so .
 ```
 
 Use `.dylib` on macOS and `.dll` on Windows. `build/` is ignored by git.
@@ -117,11 +119,16 @@ Verification:
 - **No flaky sleeps**: Use synchronous channels or dependency injection instead of
   `time.Sleep`.
 - **No real accounts**: A live WorkBuddy or WorkBuddy AI login is operator
-  verification, not a unit test. Record it in the commit body when you run one, and
-  never commit the tokens, enterprise ids or auth files it produces.
+  verification, as are live SenseNova API-key calls and live OpenCode Zen calls.
+  Record them in the commit body when you run them, and never commit tokens, API
+  keys, enterprise ids or auth files they produce.
 - **Two builds, one path**: A change to sign-in, model listing or request building
   should cover both entries, including what differs between them: the international
   build's text-only GLM models, and the China build's Messages-only Claude models.
+- **Three providers, one dispatch**: changes to auth parsing, model discovery,
+  execution or quota routing must keep `workbuddy`, `sensenova` and
+  `opencode-zen-free` isolated. SenseNova credentials are API-key files and must not
+  be exposed through logs, public resources or OAuth login cards.
 - **CPA ABI safety**:
   - Catch panics and return `pluginabi.Error` with machine codes and HTTP status.
   - Do not expose raw token bytes, auth directory paths, or upstream network errors
@@ -141,10 +148,13 @@ Verification:
 - **Chinese translations**: User-facing documentation provides a Chinese mirror
   (`README.zh-CN.md`). Keep the English and Chinese versions in sync.
 - **Domain vocabulary**: Preserve exact upstream and CPA terminology:
-  - Provider identifier: `workbuddy`
-  - Plugin identifier: `omc-workbuddy-oauth`
+  - Plugin identifier: `omc-free-tier`
+  - Credential provider identifiers: `workbuddy`, `sensenova`,
+    `opencode-zen-free`
   - Build names: `WorkBuddy` (`workbuddy`, the China build), `WorkBuddy AI`
     (`workbuddy-ai`, the international build)
+  - Service names: `SenseNova` (public beta, API key), `OpenCode Zen Free`
+    (keyless public credential)
   - Credential fields: `site` (the signing build), `oauth_provider` (the same value)
   - Token names: access token, refresh token
   - Billing terms: credits, extra credits, prepaid balance, plan cycle
@@ -155,10 +165,11 @@ Verification:
 
 ## Security & Secrets
 
-- **Zero credential leaks**: Never commit access or refresh tokens, enterprise ids,
-  or `.json` auth files.
-- `.workbuddy-oauth-state.key` and auth directories are gitignored. Test fixtures
-  must use synthetic ids or an ephemeral `t.TempDir()`.
+- **Zero credential leaks**: Never commit access or refresh tokens, SenseNova API
+  keys, enterprise ids, or `.json` auth files.
+- `.omc-free-tier-state.key`, legacy `.workbuddy-oauth-state.key`, local
+  `.opencode-zen-free-models.json`, and auth directories are gitignored. Test
+  fixtures must use synthetic ids or an ephemeral `t.TempDir()`.
 - The install state key seals login state; do not log it, shorten it, or replace it
   with a value derived from public input.
 - Report security issues privately through GitHub Security Advisories or by

@@ -1,10 +1,10 @@
 (function () {
   "use strict";
 
-  var MGMT = "/v0/management/plugins/omc-workbuddy-oauth/automation";
-  var CFG_PATH = "/v8/management/config/plugins/configs/omc-workbuddy-oauth";
+  var MGMT = "/v0/management/plugins/omc-free-tier/automation";
+  var CFG_PATH = "/v8/management/config/plugins/configs/omc-free-tier";
   var AUTOMATION_CFG_PATH = CFG_PATH + "/automation";
-  var MANUAL_KEY_STORE = "omc-workbuddy-automation-key";
+  var MANUAL_KEY_STORE = "omc-free-tier-automation-key";
   var PANEL_STORE_KEY = "cli-proxy-auth";
   var OBF_SEED = "cli-proxy-api-webui::secure-storage";
   var KEY_RE = /^[\x21-\x7E]+$/;

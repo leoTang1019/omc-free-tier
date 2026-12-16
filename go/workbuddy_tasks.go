@@ -11,7 +11,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/omc-community/omc-workbuddy-oauth/automation"
+	"github.com/omc-community/omc-free-tier/automation"
 )
 
 var safeTaskCode = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,96}$`)

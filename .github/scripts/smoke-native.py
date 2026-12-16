@@ -11,17 +11,24 @@ from release_metadata import PLUGIN_ID, read_metadata
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# The two sign-in entries the panel publishes, in declaration order. Each one
-# names its own artwork, so a host renders two distinguishable cards.
-OAUTH_ENTRIES = (("workbuddy", "WorkBuddy", "workbuddy.svg"), ("workbuddy-ai", "WorkBuddy AI", "codebuddy-color.svg"))
-CREDENTIAL_PROVIDER = "workbuddy"
+# The sign-in entries the panel publishes, in declaration order. Each one names
+# its own artwork, so a host renders distinguishable cards.
+OAUTH_ENTRIES = (
+    ("workbuddy", "WorkBuddy", "workbuddy.svg"),
+    ("workbuddy-ai", "WorkBuddy AI", "codebuddy-color.svg"),
+    ("opencode-zen-free", "OpenCode Zen Free", "zen.png"),
+)
+OAUTH_IDENTIFIER = "workbuddy"
+EXECUTOR_PROVIDER = "sensenova"
+CREDENTIAL_PROVIDERS = ("workbuddy", "opencode-zen-free", "sensenova")
 # Served artwork is compared against the embedded sources, so a stale or
-# swapped deployment cannot pass. The plugin's own sticker is a raster PNG; the
-# two provider marks are SVGs.
+# swapped deployment cannot pass. Provider marks may be SVG or PNG.
 ASSETS = (
     ("logo.png", "image/png"),
     ("workbuddy.svg", "image/svg+xml"),
     ("codebuddy-color.svg", "image/svg+xml"),
+    ("zen.png", "image/png"),
+    ("sensenova.png", "image/png"),
 )
 
 
@@ -81,18 +88,20 @@ def smoke(library, version, descriptor):
             raise ValueError("native registration differs from release version")
         if registration.get("schema_version") != 10:
             raise ValueError("native registration must declare schema 10 for multi-entry OAuth")
-        # Two OAuth login entries, each with its own name and logo. A host
+        # OAuth login entries, each with its own name and logo. A host
         # publishes these as oauth_provider / oauth_providers /
         # oauth_provider_entries, so the shape is checked here rather than only
         # in the offline unit tests.
         auth = rpc("auth.identifier", {})
-        if auth.get("identifier") != CREDENTIAL_PROVIDER:
+        if auth.get("identifier") != OAUTH_IDENTIFIER:
             raise ValueError("native primary OAuth identifier must be workbuddy")
-        if auth.get("identifiers") != ["workbuddy", "workbuddy-ai"]:
-            raise ValueError("native OAuth identifiers must be [workbuddy, workbuddy-ai]")
+        expected_identifiers = [entry_id for entry_id, _, _ in OAUTH_ENTRIES]
+        if auth.get("identifiers") != expected_identifiers:
+            raise ValueError(f"native OAuth identifiers must be {expected_identifiers}")
         credentials = auth.get("credential_providers") or []
-        if CREDENTIAL_PROVIDER not in credentials:
-            raise ValueError("native credential provider workbuddy must be declared")
+        for provider in CREDENTIAL_PROVIDERS:
+            if provider not in credentials:
+                raise ValueError(f"native credential provider {provider} must be declared")
         entries = auth.get("entries") or []
         if [entry.get("identifier") for entry in entries] != [entry_id for entry_id, _, _ in OAUTH_ENTRIES]:
             raise ValueError("native OAuth entries must match the declared identifiers")
@@ -101,14 +110,14 @@ def smoke(library, version, descriptor):
                 raise ValueError("native OAuth entry is missing a display name or logo")
             if entry["name"] != expected_name or not entry["logo"].endswith("/" + expected_asset):
                 raise ValueError(f"native OAuth entry {entry.get('identifier')} has the wrong name or logo")
-        if entries[0]["logo"] == entries[1]["logo"]:
+        if len({entry["logo"] for entry in entries}) != len(entries):
             raise ValueError("native OAuth entries must not share one logo")
         for method in ("executor.identifier", "quota.identifier"):
-            if rpc(method, {}).get("identifier") != CREDENTIAL_PROVIDER:
-                raise ValueError(f"native {method} must stay on the workbuddy provider key")
+            if rpc(method, {}).get("identifier") != EXECUTOR_PROVIDER:
+                raise ValueError(f"native {method} must name the API-key provider {EXECUTOR_PROVIDER}")
         management = rpc("management.register", {})
         resources = management["resources"]
-        expected_resources = ["/logo.png", "/workbuddy.svg", "/codebuddy-color.svg", "/omc.json", "/automation", "/automation.css", "/automation.js"]
+        expected_resources = ["/logo.png", "/workbuddy.svg", "/codebuddy-color.svg", "/zen.png", "/sensenova.png", "/omc.json", "/automation", "/automation.css", "/automation.js"]
         if [entry["path"] for entry in resources] != expected_resources:
             raise ValueError("native public resources must declare exactly the expected assets and automation console")
         menus = {entry["path"]: entry.get("menu", "") for entry in resources}
@@ -118,6 +127,7 @@ def smoke(library, version, descriptor):
         if [(route.get("method"), route.get("path")) for route in routes] != [
             ("GET", f"/plugins/{PLUGIN_ID}/automation"),
             ("POST", f"/plugins/{PLUGIN_ID}/automation/run"),
+            ("POST", f"/plugins/{PLUGIN_ID}/sensenova/accounts"),
         ] or any(route.get("menu") for route in routes):
             raise ValueError("native authenticated management routes must declare automation status and run endpoints")
         prefix = f"/v0/resource/plugins/{PLUGIN_ID}"

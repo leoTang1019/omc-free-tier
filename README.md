@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/logo.png" width="96" height="96" alt="OMC WorkBuddy OAuth logo">
+  <img src="assets/logo.png" width="96" height="96" alt="OMC Free Tier logo">
 </p>
 
-<h1 align="center">OMC WorkBuddy OAuth</h1>
+<h1 align="center">OMC Free Tier</h1>
 
 <p align="center">
   <a href="https://github.com/WizisCool/oh-my-cpa">
@@ -14,13 +14,14 @@
 </p>
 
 <p align="center">
-  Native WorkBuddy and WorkBuddy AI OAuth login adapted for Oh-My-CPA, compatible with
-  <a href="https://github.com/router-for-me/CLIProxyAPI">CLIProxyAPI</a>
+  Multi-provider free-tier AI plugin for Oh-My-CPA, compatible with
+  <a href="https://github.com/router-for-me/CLIProxyAPI">CLIProxyAPI</a>:
+  WorkBuddy, WorkBuddy AI, SenseNova and OpenCode Zen Free
 </p>
 
 <p align="center">
-  <a href="https://github.com/omc-community/omc-workbuddy-oauth/releases"><img src="https://img.shields.io/github/v/release/omc-community/omc-workbuddy-oauth?label=release" alt="Release"></a>
-  <a href="https://github.com/omc-community/omc-workbuddy-oauth/actions/workflows/build.yml"><img src="https://github.com/omc-community/omc-workbuddy-oauth/actions/workflows/build.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/omc-community/omc-free-tier/releases"><img src="https://img.shields.io/github/v/release/omc-community/omc-free-tier?label=release" alt="Release"></a>
+  <a href="https://github.com/omc-community/omc-free-tier/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/omc-community/omc-free-tier/build.yml?label=CI" alt="CI"></a>
   <img src="https://img.shields.io/badge/CLIProxyAPI-v8+-4f46e5" alt="CLIProxyAPI v8+">
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license">
 </p>
@@ -29,101 +30,112 @@
   <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-OMC WorkBuddy OAuth adds the `workbuddy` provider to CLIProxyAPI. Sign in with a
-WorkBuddy account from your panel's OAuth flow, and CPA gains the account's own
-model list, OpenAI-compatible chat execution and normalized quota, with no
-separate process and no local WorkBuddy desktop client.
+OMC Free Tier is a single native CLIProxyAPI plugin that brings several free AI
+services into one provider bundle. It combines WorkBuddy and WorkBuddy AI OAuth,
+the SenseNova public-beta free API and OpenCode Zen's keyless free models, with
+model discovery, OpenAI-compatible chat execution, normalized quota metadata and
+optional WorkBuddy server-side automation. No separate process or desktop client
+is required.
 
-The plugin is developed and maintained as part of the
-[Oh-My-CPA](https://github.com/WizisCool/oh-my-cpa) ecosystem, the self-hosted
-control plane and usage console for CLIProxyAPI.
+The plugin is part of the [Oh-My-CPA](https://github.com/WizisCool/oh-my-cpa)
+ecosystem. The plugin/store/library identifier is `omc-free-tier`; each upstream
+service keeps its own CPA credential provider key.
 
-## Two builds, one provider
+## Providers
 
-WorkBuddy ships as two builds with separate accounts on separate hosts. Both
-produce the same credential (`"type": "workbuddy"`) and share one executor, so the
-plugin registers two OAuth login entries instead of one entry plus a build
-dropdown.
+| Service | CPA credential key | How to add an account | Upstream |
+| --- | --- | --- | --- |
+| WorkBuddy (China) | `workbuddy` | OAuth card `workbuddy` | `https://copilot.tencent.com` |
+| WorkBuddy AI (international) | `workbuddy` | OAuth card `workbuddy-ai` | `https://www.workbuddy.ai` |
+| SenseNova (public beta) | `sensenova` | API-key auth file (`"type": "sensenova"`) | `https://token.sensenova.cn/v1` |
+| OpenCode Zen Free | `opencode-zen-free` | Keyless card `opencode-zen-free` (first poll completes) | `https://opencode.ai/inference/openai/v1` |
 
-| Build | Login entry | API host |
-| --- | --- | --- |
-| WorkBuddy (China) | `workbuddy` | `https://copilot.tencent.com` |
-| WorkBuddy AI (international) | `workbuddy-ai` | `https://www.workbuddy.ai` |
+All three providers flow through the same plugin backend while keeping separate
+credentials, model lists, concurrency controls and quota boundaries.
 
-On a panel that renders per-entry metadata (CPA v8.0.51+) each entry appears as its
-own card with its own name and mark. On an older host both identifiers still work,
-and the panel shows the plugin's own name and logo for them.
+## WorkBuddy and WorkBuddy AI
 
-- Pick the build by picking its entry. The entry wins over any `site` hint.
-- Each credential records the build that signed it in, as `site` and as the
-  credential's `oauth_provider`.
-- `site` (default `workbuddy`) is only the fallback for a login request that names
-  no entry, such as a host that starts a login under the plugin identifier alone.
-- An explicit but invalid `site` value is rejected rather than silently resolved.
+WorkBuddy ships as two builds with separate accounts and hosts. Both persist the
+same credential shape (`"type": "workbuddy"`) and record the issuing build in
+`site` and `oauth_provider`.
 
-## Panel-agnostic by design
+- One OAuth entry per build: `workbuddy` for China, `workbuddy-ai` for
+  international.
+- Browser sign-in uses WorkBuddy's own desktop flow; no local callback listener or
+  manual callback URL is needed.
+- Token refresh spends each rotating refresh token once per credential; enterprise
+  accounts send `X-Enterprise-Id` and `X-Tenant-Id` on every request.
+- Model lists come from the build's `/v3/config`, with a shipped fallback when the
+  config cannot be read. CPA routing IDs are lowercase; the upstream model key is
+  sent unchanged.
+- OpenAI chat completions support streaming, buffered non-streaming, tool calls,
+  reasoning content, images and usage. Requests are shaped for WorkBuddy:
+  `max_tokens`, `system`, the default system message, `reasoning`, and the model's
+  default reasoning effort when the client names none.
+- On hosts with [executor measurements](docs/USAGE.md#execution-details), the
+  upstream-reported per-request credits are included in usage events.
+- Quota is normalized into plan credits, extra credits, account total and prepaid
+  balance, with reset timing from the package meter.
+- A model WorkBuddy refuses as unavailable on the account's plan is hidden from
+  that credential for twelve hours.
+- Optional server-side automation (off by default) runs scheduled check-in,
+  task-center acceptance/claiming and growth-center rewards with backoff, startup
+  catch-up and shared single-flight refresh rotation. It includes the
+  「WorkBuddy 自动化」 management page; see [docs/AUTOMATION.md](docs/AUTOMATION.md).
 
-Everything user-facing is rendered by the host: the OAuth tiles, config fields,
-static assets and quota views all go through CPA's plugin ABI and management API.
-The plugin is first-class in [Oh-My-CPA](https://github.com/WizisCool/oh-my-cpa)
-and works the same in CPA's own Management Center or any other panel that speaks
-CPA's management API.
+## SenseNova free public beta
 
-OAuth starts and polling use CPA's authenticated management API. Public plugin
-resources contain only three static marks and the optional description declaration:
-`logo.png`, `workbuddy.svg`, `codebuddy-color.svg` and `omc.json`. A request to those
-routes cannot start a flow, and a query parameter never triggers an action.
+SenseNova's free public beta is available through an API key created at
+[platform.sensenova.cn/docs](https://platform.sensenova.cn/docs) → Console → API
+Keys. It is an API-key provider, not an OAuth provider, so it does not add a
+misleading OAuth login card.
 
-Sign-in is the browser flow WorkBuddy's own desktop uses. The plugin asks
-WorkBuddy for a sign-in page, opens the page Tencent serves for that build, polls
-the same flow for the token and reads the account it belongs to. No local callback
-listener and no manual callback URL submission is required. A desktop sign-in is
-not available: the plugin runs inside CPA on a server and reads no client files.
+Add a credential file to CPA's auth directory:
 
-## Features
+```json
+{
+  "type": "sensenova",
+  "api_key": "sk-...",
+  "label": "SenseNova Lab",
+  "base_url": "https://token.sensenova.cn/v1"
+}
+```
 
-- WorkBuddy and WorkBuddy AI OAuth, one login entry per build.
-- Token refresh with WorkBuddy's rotating refresh token, one exchange at a time per
-  credential; an enterprise (team) account carries its `X-Enterprise-Id` and
-  `X-Tenant-Id` on every request.
-- Model discovery from the build's `/v3/config`, lowercased for CPA routing, with a
-  shipped fallback list when the config cannot be read.
-- OpenAI chat completions in and out, streaming and non-streaming, including tool
-  calls, reasoning content, image inputs and usage. WorkBuddy streams every chat, so
-  a non-streaming request is answered from the stream read out.
-- Upstream-reported per-request credits in CPA usage events on hosts that support
-  [executor measurements](docs/USAGE.md#execution-details), for both streaming
-  and non-streaming requests.
-- Request shaping the endpoint expects: `max_tokens` instead of
-  `max_completion_tokens`, `system` instead of `developer`, WorkBuddy's default
-  system message, `reasoning` instead of `reasoning_content`, and the model's own
-  default reasoning level when the client names none.
-- WorkBuddy's request ids — conversation, turn, message — derived from the chat, so
-  one user send stays one request in the account's usage detail.
-- Normalized quota from the billing meter, split the way WorkBuddy's own panel
-  splits it: the plan's credits, extra credits, the account's total, and any prepaid
-  balance, with the plan's reset read from the package meter beside that summary.
-- Plan-aware model listing: a model WorkBuddy refuses as not included in the
-  account's plan is hidden from that credential for an hour instead of being offered
-  and refused again.
-- Per-credential concurrency control.
-- Import of existing `"type": "workbuddy"` auth files.
-- Optional server-side automation (off by default): scheduled WorkBuddy daily check-in,
-  task-center acceptance and reward claiming, and growth-center rewards (Buddy travel,
-  gift/compensation, makeup card, streak redemption, lottery) for every credential, with
-  multi-account support, startup catch-up, retry backoff and single-flight token rotation
-  shared with the host, plus a built-in sidebar management console for status, manual runs,
-  schedules and per-account diagnostics — no desktop client required. The provider-agnostic engine is ready
-  for other vendors' free services. See [docs/AUTOMATION.md](docs/AUTOMATION.md).
-- Error mapping that keeps a lapsed sign-in, an entitlement, a rate limit and an
-  unapproved-channel refusal on their own status codes instead of folding them into
-  a generic upstream failure. A rate limit's message names when the allowance comes
-  back (`… 2026-11-02 19:17:02 UTC+8`), and that instant is handed to CPA as the
-  cooldown, so a limited model rests until WorkBuddy itself says it may run again.
+`label`, `name`, `email` and `base_url` are optional; `access_token` is accepted
+as an import alias for `api_key`. Host-managed auth fields such as `note`,
+`priority`, `proxy_url` and `headers` are preserved.
+
+The same key can be saved through the authenticated endpoint
+`POST /v0/management/plugins/omc-free-tier/sensenova/accounts` with JSON fields
+`api_key`, optional `label` and optional `base_url`; the key is never echoed back.
+
+The plugin discovers text-output models from `GET /v1/models`, filters
+image-generation and known unroutable IDs, and serves chat completions through
+`POST /v1/chat/completions`. It normalizes `developer` roles to `system` and
+`max_completion_tokens` to `max_tokens`, forwards reasoning and tool parameters,
+supports streaming and buffered non-streaming, and maps per-key 429/424 limits to
+retry hints. SenseNova point balances are console-only, so the quota view names
+the plan without inventing remaining fractions. Per-key concurrency defaults to 1.
+
+## OpenCode Zen Free
+
+OpenCode Zen's free tier uses OpenCode's public key (`Bearer public`); there is no
+personal account or API key for the free models. The `opencode-zen-free` card is
+keyless and completes on its first poll. Signing in again replaces the single
+public credential file.
+
+The port follows OpenCode 2's request identity: `User-Agent` with the current
+OpenCode release discovered from its updater, `x-opencode-client: cli`, the
+`b3` / `traceparent` trace pair, project and session IDs, the `<env>` block, and
+the five core tool stand-ins. It discovers free chat models from Zen's live list,
+excludes retired/SystemOne and non-chat protocols, holds tool calls until their
+arguments are complete, and maps a shared daily `FreeUsageLimitError` to the next
+00:00 UTC reset. The implementation is ported from the MIT-licensed
+`omc-opencode-zen-free` project; see [NOTICE.md](NOTICE.md).
 
 ## Installation
 
-Add this repository as a plugin-store source:
+Add the official OMC store source and enable the plugin under its identifier:
 
 ```yaml
 plugins:
@@ -132,36 +144,57 @@ plugins:
   store-sources:
     - https://raw.githubusercontent.com/omc-community/omc-plugins/main/official.json
   configs:
-    omc-workbuddy-oauth:
+    omc-free-tier:
       enabled: true
 ```
 
-Then install `omc-workbuddy-oauth` from the plugin store and open its OAuth tile in
-your panel. The store and shared-library name is `omc-workbuddy-oauth`; the CPA
-credential provider identifier remains `workbuddy`. See
-[docs/USAGE.md](docs/USAGE.md) for login, configuration, quota and
-troubleshooting.
+Install `omc-free-tier` from the plugin store, then use the WorkBuddy / WorkBuddy
+AI / OpenCode Zen Free OAuth cards and add SenseNova API-key auth files as above.
 
-Releases are created by GitHub Actions whenever a `v*` tag is pushed.
+> Upgrading from `omc-workbuddy-oauth`? The plugin/store identifier and config key
+> changed to `omc-free-tier`. Existing `"type": "workbuddy"` auth files remain
+> valid; move the old WorkBuddy settings under `plugins.configs.omc-free-tier`.
 
 ## Configuration
 
-| Field | Type | Default | Values |
-| --- | --- | --- | --- |
-| `site` | enum | `workbuddy` | Fallback build when a login request names no entry: `workbuddy`, `workbuddy-ai` |
-| `max_concurrency` | integer | `3` | 1–100 requests per credential |
-| `app_version` | string | `5.9.3` | WorkBuddy desktop version the client claims in its `User-Agent` |
-| `cli_version` | string | `2.165.0` | WorkBuddy CLI version the client claims |
-| `automation` | object | disabled | Server-side check-in / task-center / growth automation and multi-vendor extension config; see [docs/AUTOMATION.md](docs/AUTOMATION.md) |
+Top-level fields configure WorkBuddy and shared automation; provider-specific
+settings live in nested objects:
 
-WorkBuddy refuses a chat whose `User-Agent` does not start `WorkBuddy/<version>`
-(error `10085`), so the two version fields are configuration rather than constants:
-a vendor build bump does not need a new release.
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `site` | enum | `workbuddy` | Fallback WorkBuddy build when a login names no entry: `workbuddy` or `workbuddy-ai` |
+| `max_concurrency` | integer | `3` | WorkBuddy simultaneous requests per credential (1–100) |
+| `app_version` | string | `5.9.3` | WorkBuddy desktop version claimed in `User-Agent` |
+| `cli_version` | string | `2.165.0` | WorkBuddy CLI version claimed in `User-Agent` |
+| `exclude_models` | array | `[]` | WorkBuddy model IDs never advertised |
+| `automation` | object | disabled | WorkBuddy check-in / task-center / growth automation; see [docs/AUTOMATION.md](docs/AUTOMATION.md) |
+| `opencode_zen.max_concurrency` | integer | `2` | OpenCode Zen requests per credential (1–100) |
+| `opencode_zen.opencode_version` | string | `2.2.5` | Minimum OpenCode version claimed in `User-Agent` |
+| `opencode_zen.exclude_models` | array | `[]` | OpenCode Zen model IDs never advertised |
+| `sensenova.max_concurrency` | integer | `1` | SenseNova requests per credential (1–100) |
+| `sensenova.base_url` | string | `https://token.sensenova.cn/v1` | SenseNova OpenAI-compatible API base URL |
+| `sensenova.exclude_models` | array | `[]` | SenseNova model IDs never advertised |
+
+WorkBuddy refuses chats whose `User-Agent` does not start `WorkBuddy/<version>`
+(error `10085`), so its version fields remain configurable.
+
+## Public resources and security
+
+Public plugin resources are passive GET-only bytes: `logo.png`, `workbuddy.svg`,
+`codebuddy-color.svg`, `zen.png`, `sensenova.png`, the optional `omc.json`
+declaration, and the WorkBuddy automation page (`automation`,
+`automation.css`, `automation.js`). They cannot start a login, read an auth
+directory, call a host callback, or act on query parameters.
+
+OAuth starts, polling and session management use CPA's authenticated management
+API. Automation status is served only behind authenticated management routes.
+Tokens and API keys are never written to logs, public resources or status
+responses.
 
 ## Development
 
-The plugin implementation lives in [`go/`](go/). Tests run without network access
-after modules are downloaded:
+The implementation lives in [`go/`](go/). After modules are downloaded, tests run
+offline:
 
 ```sh
 cd go
@@ -170,51 +203,51 @@ GOPROXY=off GOSUMDB=off go test ./...
 GOPROXY=off GOSUMDB=off go vet ./...
 ```
 
-A local native build for the current machine:
+Local native build (requires `CGO_ENABLED=1` and a C compiler):
 
 ```sh
 cd go
-CGO_ENABLED=1 go build -buildmode=c-shared -o ../build/omc-workbuddy-oauth.so .
+CGO_ENABLED=1 go build -buildmode=c-shared -o ../build/omc-free-tier.so .
 ```
 
 Use `.dylib` on macOS and `.dll` on Windows. `build/` is ignored by git.
 
-The release workflow builds these artifacts from a tag:
+The release workflow builds six platform archives from a `v*` tag:
 
 ```text
-omc-workbuddy-oauth_<version>_linux_amd64.zip
-omc-workbuddy-oauth_<version>_linux_arm64.zip
-omc-workbuddy-oauth_<version>_darwin_amd64.zip
-omc-workbuddy-oauth_<version>_darwin_arm64.zip
-omc-workbuddy-oauth_<version>_windows_amd64.zip
-omc-workbuddy-oauth_<version>_windows_arm64.zip
+omc-free-tier_<version>_linux_amd64.zip
+omc-free-tier_<version>_linux_arm64.zip
+omc-free-tier_<version>_darwin_amd64.zip
+omc-free-tier_<version>_darwin_arm64.zip
+omc-free-tier_<version>_windows_amd64.zip
+omc-free-tier_<version>_windows_arm64.zip
 checksums.txt
-omc-workbuddy-oauth.omc.json
+omc-free-tier.omc.json
 ```
 
-Each archive contains the correctly named `omc-workbuddy-oauth.so`,
-`omc-workbuddy-oauth.dylib` or `omc-workbuddy-oauth.dll` at its root.
-`checksums.txt` covers every archive, and the plugin store verifies the archive it
-downloads against it. `omc-workbuddy-oauth.omc.json` is the optional description
-declaration described in [docs/USAGE.md](docs/USAGE.md); the bytes it publishes are
-the same bytes the plugin embeds and serves.
+Each archive contains only the correctly named native library at its root; the
+store verifies `checksums.txt`, and `omc-free-tier.omc.json` is byte-identical to
+the embedded descriptor served by the plugin.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for commit conventions, test expectations,
-and ecosystem development standards.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for commit and testing conventions.
 
 ## Project layout
 
 ```text
-assets/logo.png             Plugin sticker: the plugin's face in a store
-assets/workbuddy.svg        WorkBuddy mark for the China build's sign-in entry
-assets/codebuddy-color.svg  CodeBuddy mark for the WorkBuddy AI entry
-go/                      Go/cgo plugin implementation and tests
-go/assets/               Embedded artwork and the omc.json declaration
-docs/USAGE.md            Operator installation and usage guide
+assets/logo.png             Neutral plugin sticker for the store
+assets/workbuddy.svg        WorkBuddy mark
+assets/codebuddy-color.svg  CodeBuddy mark for WorkBuddy AI
+assets/zen.png              OpenCode Zen mark
+assets/sensenova.png        SenseNova mark
+go/                         Shared plugin dispatch, WorkBuddy and SenseNova providers, tests
+go/internal/opencodezen/    OpenCode Zen provider, discovery, request shaping and tests
+go/assets/                  Embedded artwork, omc.json and automation UI
+go/automation/              Provider-agnostic automation engine
+docs/USAGE.md               Operator installation and troubleshooting
+docs/AUTOMATION.md          WorkBuddy automation guide
 ```
 
-The Go implementation is independent. Protocol provenance, including the
-sign-in flow, the request headers and the chat shaping, is recorded in
+The Go implementation is independent. Protocol provenance is recorded in
 [NOTICE.md](NOTICE.md).
 
 ## License

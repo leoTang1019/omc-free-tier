@@ -7,7 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/omc-community/omc-workbuddy-oauth/automation"
+	"github.com/omc-community/omc-free-tier/automation"
+	"github.com/omc-community/omc-free-tier/internal/opencodezen"
 	"gopkg.in/yaml.v3"
 )
 
@@ -282,6 +283,12 @@ func configure(raw []byte) error {
 		return err
 	}
 	c.automationResolved = resolvedAutomation
+	if err := opencodezen.ConfigureRoot(raw); err != nil {
+		return err
+	}
+	if err := configureSenseNova(raw); err != nil {
+		return err
+	}
 	configMu.Lock()
 	currentConfig = c
 	configMu.Unlock()

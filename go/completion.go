@@ -130,17 +130,22 @@ type toolAcc struct {
 // WorkBuddy streams every chat, so a client that asked for one answer gets the
 // stream read out for it.
 type completionBuilder struct {
-	id        string
-	model     string
-	created   int64
-	role      string
-	content   strings.Builder
-	reasoning strings.Builder
-	tools     map[int]*toolAcc
-	order     []int
-	finish    string
-	usage     json.RawMessage
-	answered  bool
+	id               string
+	model            string
+	created          int64
+	role             string
+	content          strings.Builder
+	reasoningContent strings.Builder
+	reasoning        strings.Builder
+	tools            map[int]*toolAcc
+	order            []int
+	finish           string
+	usage            json.RawMessage
+	answered         bool
+	// preserveReasoning keeps upstream reasoning and reasoning_content under
+	// their original field names. WorkBuddy historically collapses both into
+	// reasoning_content; SenseNova documents reasoning for its own models.
+	preserveReasoning bool
 }
 
 func newCompletionBuilder(model string) *completionBuilder {
@@ -228,7 +233,7 @@ func (b *completionBuilder) feed(data []byte) {
 			b.answered = true
 		}
 		if delta.ReasoningContent != "" {
-			b.reasoning.WriteString(delta.ReasoningContent)
+			b.reasoningContent.WriteString(delta.ReasoningContent)
 			b.answered = true
 		} else if delta.Reasoning != "" {
 			b.reasoning.WriteString(delta.Reasoning)
@@ -315,7 +320,7 @@ func (b *completionBuilder) toolCalls() []map[string]any {
 // completion is the one answer the chunks add up to.
 func (b *completionBuilder) completion() ([]byte, error) {
 	if !b.answered {
-		return nil, errors.New("WorkBuddy ended without an answer")
+		return nil, errors.New("upstream ended without an answer")
 	}
 	message := map[string]any{"role": "assistant"}
 	role := b.role
@@ -326,8 +331,15 @@ func (b *completionBuilder) completion() ([]byte, error) {
 	if b.content.Len() > 0 {
 		message["content"] = b.content.String()
 	}
-	if b.reasoning.Len() > 0 {
-		message["reasoning_content"] = b.reasoning.String()
+	if b.preserveReasoning {
+		if b.reasoningContent.Len() > 0 {
+			message["reasoning_content"] = b.reasoningContent.String()
+		}
+		if b.reasoning.Len() > 0 {
+			message["reasoning"] = b.reasoning.String()
+		}
+	} else if b.reasoningContent.Len() > 0 || b.reasoning.Len() > 0 {
+		message["reasoning_content"] = b.reasoningContent.String() + b.reasoning.String()
 	}
 	calls := b.toolCalls()
 	if len(calls) > 0 {

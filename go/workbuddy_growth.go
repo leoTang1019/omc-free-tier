@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/omc-community/omc-workbuddy-oauth/automation"
+	"github.com/omc-community/omc-free-tier/automation"
 )
 
 const (

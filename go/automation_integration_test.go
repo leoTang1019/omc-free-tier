@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/omc-community/omc-workbuddy-oauth/automation"
+	"github.com/omc-community/omc-free-tier/automation"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
@@ -184,11 +184,14 @@ func TestManagementRoutesAndManualRun(t *testing.T) {
 	}
 	reg := out.(map[string]any)
 	routes := reg["routes"].([]map[string]any)
-	if len(routes) != 2 || routes[0]["method"] != "GET" || routes[0]["path"] != "/plugins/"+pluginStoreID+"/automation" {
+	if len(routes) != 3 || routes[0]["method"] != "GET" || routes[0]["path"] != "/plugins/"+pluginStoreID+"/automation" {
 		t.Fatalf("routes = %+v", routes)
 	}
 	if routes[1]["method"] != "POST" || routes[1]["path"] != "/plugins/"+pluginStoreID+"/automation/run" {
 		t.Fatalf("run route = %+v", routes[1])
+	}
+	if routes[2]["method"] != "POST" || routes[2]["path"] != "/plugins/"+pluginStoreID+"/sensenova/accounts" {
+		t.Fatalf("SenseNova account route = %+v", routes[2])
 	}
 
 	res, err := handleMethod("management.handle", mustJSON(t, map[string]any{

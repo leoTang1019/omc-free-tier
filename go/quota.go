@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/omc-community/omc-free-tier/internal/opencodezen"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
@@ -75,9 +76,15 @@ type enterpriseUsage struct {
 	CycleResetTime string          `json:"cycleResetTime"`
 }
 
-// quota describes the provider: one product, no reset from a panel.
+// quotaDescription advertises every credential provider owned by this plugin.
+// The single reset entry remains WorkBuddy's; dispatch routes the other
+// providers to their own capability handlers.
 func quotaDescription() pluginapi.QuotaDescribeResponse {
-	return pluginapi.QuotaDescribeResponse{SupportedProviders: []string{credentialProvider}, DisplayName: "WorkBuddy", SupportsReset: false}
+	return pluginapi.QuotaDescribeResponse{
+		SupportedProviders: []string{credentialProvider, senseNovaProvider, opencodezen.Provider()},
+		DisplayName:        "OMC Free Tier",
+		SupportsReset:      false,
+	}
 }
 
 func quotaReset() pluginapi.QuotaResetResponse {

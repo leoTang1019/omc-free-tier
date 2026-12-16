@@ -49,8 +49,43 @@ The automation framework itself (`go/automation/`) is original code designed in
 this project to host WorkBuddy and future vendor integrations behind one
 scheduler, credential bridge, persistence layer and management API.
 
-WorkBuddy, CodeBuddy and their marks belong to their owner. This project is not
-affiliated with or endorsed by them.
+## SenseNova protocol references
+
+The SenseNova provider (`go/sensenova_*.go`) is independent Go code built against
+the public SenseNova API documentation at
+`https://platform.sensenova.cn/docs`:
+
+- OpenAI-compatible endpoints `https://token.sensenova.cn/v1/chat/completions` and
+  `https://token.sensenova.cn/v1/models`, Bearer API-key authentication, streaming
+  `stream_options.include_usage`, multimodal `image_url` inputs, tool calls,
+  `reasoning_effort`, and the documented response/error envelopes.
+- The public-beta points model and the fact that remaining balances are shown in
+  the console rather than through a documented quota API.
+
+The MIT-licensed `modesthub/dsh-sensenova-freeapi` project was consulted for
+observed operational details (per-key concurrency, quota/rate-limit 429 codes and
+backoff guidance, terminal 424 handling, and model metadata overrides). No source
+files were copied from it.
+
+## OpenCode Zen Free protocol references
+
+The OpenCode Zen Free provider lives in `go/internal/opencodezen/`. Its protocol
+support is ported from the MIT-licensed `omc-opencode-zen-free` project and the
+MIT-licensed `zen-free` package in `magpie-community/plugins` (`packages/zen-free`),
+following what OpenCode itself sends:
+
+- the shared public credential (`Authorization: Bearer public`), OpenCode's
+  updater-derived `User-Agent`, `x-opencode-client: cli`, `b3` / `traceparent`,
+  project and session IDs, the `<env>` block, and the five core tool stand-ins;
+- the live model list at `https://opencode.ai/inference/v1/models`, models.dev's v2
+  catalog, the free/retired/protocol filters, context-floor override, last-good
+  model persistence, and bootstrap tables;
+- tool-name refusal rules and case/separator folding, stream guards that hold tool
+  calls until complete, cut-short handling, and bare JSON payload forwarding to the
+  host's SSE framing.
+
+WorkBuddy, CodeBuddy, SenseNova, OpenCode and their marks belong to their owners.
+This project is not affiliated with or endorsed by them.
 
 ## Marks
 
@@ -60,9 +95,15 @@ publish. It is the China build's sign-in card.
 assets are served from; it is the WorkBuddy AI card. Both are used only to identify
 the service a credential signs in to.
 
-`assets/logo.png` is this plugin's own face in a store: the WorkBuddy mark drawn on
-the OMC sticker the ecosystem's plugins share. It identifies the plugin rather than
-the service, and no sign-in card uses it.
+`assets/zen.png` is OpenCode's own mark, drawn from the glyph in its public
+`logo-dark.svg`. It is the OpenCode Zen Free sign-in card.
+
+`assets/sensenova.png` is SenseNova's official platform icon
+(`https://www.sensenova.cn/icon.png`), used to identify the SenseNova provider.
+
+`assets/logo.png` is this plugin's own neutral store face: a multi-service glyph on
+the OMC sticker style. It identifies the plugin rather than any one service, and no
+sign-in card uses it.
 
 `go/assets/` holds the copies the plugin embeds and serves, and they must stay
 byte-identical to the files under `assets/`; the test suite compares them.
