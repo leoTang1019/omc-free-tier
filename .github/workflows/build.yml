@@ -45,7 +45,9 @@ jobs:
           echo "VERSION=${VERSION}" >> "${GITHUB_ENV}"
       - name: Install Zig for AI Studio C++ linking
         shell: bash
-        run: bash .github/scripts/install-zig.sh "${RUNNER_TEMP}/zig"
+        run: |
+          bash .github/scripts/install-zig.sh "${RUNNER_TEMP}/zig"
+          echo "${RUNNER_TEMP}/zig" >> "${GITHUB_PATH}"
       - name: Fetch AI Studio static dependencies
         shell: bash
         run: |
@@ -158,6 +160,7 @@ jobs:
         shell: bash
         run: |
           bash .github/scripts/install-zig.sh "${RUNNER_TEMP}/zig"
+          echo "${RUNNER_TEMP}/zig" >> "${GITHUB_PATH}"
       - name: Fetch AI Studio static dependencies
         shell: bash
         run: |

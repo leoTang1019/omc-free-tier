@@ -4,6 +4,7 @@ dist/
 *.dylib
 *.dll
 *.h
+!go/third_party/**/*.h
 auths/
 .env
 .env.*
