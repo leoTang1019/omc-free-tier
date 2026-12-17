@@ -34,9 +34,17 @@ const zenMark = "zen.png"
 // account-management surfaces. SenseNova uses API-key auth files, not OAuth.
 const senseNovaMark = "sensenova.png"
 
+// modelScopeMark is ModelScope's provider mark, published for diagnostics and
+// the management console. ModelScope uses API-key auth files, not OAuth.
+const modelScopeMark = "modelscope.svg"
+
 // minimaxMark is MiniMax's official square mark, used by both MiniMax Code
 // OAuth sign-in cards.
 const minimaxMark = "minimax.png"
+
+// aiStudioMark is Google AI Studio's provider mark. Its OAuth card and the
+// management console use the same embedded artwork.
+const aiStudioMark = "aistudio.svg"
 
 // aiLogo is the international build's card. It carries CodeBuddy's mark, because
 // that build's own assets are served from CodeBuddy's hosts.
@@ -57,8 +65,14 @@ var zenLogoPNG []byte
 //go:embed assets/sensenova.png
 var senseNovaLogoPNG []byte
 
+//go:embed assets/modelscope.svg
+var modelScopeLogo []byte
+
 //go:embed assets/minimax.png
 var minimaxLogoPNG []byte
+
+//go:embed assets/aistudio.svg
+var aiStudioLogo []byte
 
 //go:embed assets/automation-ui.html
 var automationPageHTML []byte
@@ -76,7 +90,7 @@ func resourceAssetURL(name string) string {
 	switch name {
 	case pluginLogo, workbuddyMark, aiLogo:
 		return publicAssetBaseURL + name
-	case zenMark, senseNovaMark, minimaxMark:
+	case zenMark, senseNovaMark, modelScopeMark, minimaxMark, aiStudioMark:
 		return publicAssetBaseURL + name
 	default:
 		return ""
@@ -104,9 +118,17 @@ func handleManagementResource(req pluginapi.ManagementRequest) (pluginapi.Manage
 	case resourcePrefix + "/" + senseNovaMark:
 		body = senseNovaLogoPNG
 		contentType = "image/png"
+	case resourcePrefix + "/" + modelScopeMark:
+		body = modelScopeLogo
 	case resourcePrefix + "/" + minimaxMark:
 		body = minimaxLogoPNG
 		contentType = "image/png"
+	case resourcePrefix + "/" + aiStudioMark:
+		body = aiStudioLogo
+	case resourcePrefix + "/" + aiStudioLoginResourceName:
+		body = []byte(aiStudioLoginInstructions)
+		contentType = "text/plain; charset=utf-8"
+		cacheControl = "no-store"
 	case omcResourcePath:
 		body = []byte(omcDescriptorJSON)
 		contentType = "application/json; charset=utf-8"

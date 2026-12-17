@@ -14,6 +14,8 @@ permissions:
 
 env:
   PLUGIN_ID: omc-free-tier
+  AISTUDIO_SPIDERMONKEY_VERSION: v159.0-aistudio2api.7
+  AISTUDIO_LIBWEBP_VERSION: v1.6.0-aistudio2api.1
 
 jobs:
   test:
@@ -41,6 +43,37 @@ jobs:
           VERSION="$(python3 .github/scripts/release_metadata.py "${args[@]}")"
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
           echo "VERSION=${VERSION}" >> "${GITHUB_ENV}"
+      - name: Install Zig for AI Studio C++ linking
+        shell: bash
+        run: bash .github/scripts/install-zig.sh "${RUNNER_TEMP}/zig"
+      - name: Fetch AI Studio static dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          deps="${GITHUB_WORKSPACE}/build/aistudio-deps/linux-amd64-glibc228"
+          mkdir -p "${deps}/spidermonkey" "${deps}/libwebp"
+          base="https://github.com/jianli9158/cpa-plugin-aistudio2api/releases/download/deps-v1"
+          curl -fsSL "${base}/spidermonkey-${AISTUDIO_SPIDERMONKEY_VERSION}-linux-amd64-glibc228.tar.gz" | tar -xz -C "${deps}/spidermonkey"
+          curl -fsSL "${base}/libwebp-${AISTUDIO_LIBWEBP_VERSION}-linux-amd64-glibc228.tar.gz" | tar -xz -C "${deps}/libwebp"
+          echo "CGO_CPPFLAGS=-I${deps}/spidermonkey/include -I${deps}/libwebp/include" >> "${GITHUB_ENV}"
+          echo "CGO_LDFLAGS=-L${deps}/spidermonkey/lib -L${deps}/libwebp/lib" >> "${GITHUB_ENV}"
+      - name: Configure Zig C/C++ compilers
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="${RUNNER_TEMP}/zigcc"
+          mkdir -p "${bin}"
+          cat > "${bin}/cc" <<'EOF'
+          #!/bin/sh
+          exec zig cc -target x86_64-linux-gnu.2.28 "$@"
+          EOF
+          cat > "${bin}/cxx" <<'EOF'
+          #!/bin/sh
+          exec zig c++ -target x86_64-linux-gnu.2.28 "$@"
+          EOF
+          chmod +x "${bin}/cc" "${bin}/cxx"
+          echo "CC=${bin}/cc" >> "${GITHUB_ENV}"
+          echo "CXX=${bin}/cxx" >> "${GITHUB_ENV}"
       - name: Offline release tooling tests
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
       - name: Download modules
@@ -72,30 +105,36 @@ jobs:
             goarch: amd64
             runner: ubuntu-24.04
             ext: so
+            zig_target: x86_64-linux-gnu.2.28
+            sm_platform: linux-amd64-glibc228
           - goos: linux
             goarch: arm64
             runner: ubuntu-24.04-arm
             ext: so
+            zig_target: aarch64-linux-gnu.2.28
+            sm_platform: linux-arm64-glibc228
           - goos: darwin
             goarch: amd64
             runner: ubuntu-24.04
             ext: dylib
             zig_target: x86_64-macos.13.0
+            sm_platform: darwin-amd64
           - goos: darwin
             goarch: arm64
             runner: ubuntu-24.04
             ext: dylib
             zig_target: aarch64-macos.13.0
+            sm_platform: darwin-arm64
           - goos: windows
             goarch: amd64
             runner: ubuntu-24.04
             ext: dll
-            zig_target: x86_64-windows-gnu
+            sm_platform: windows-amd64
           - goos: windows
             goarch: arm64
             runner: ubuntu-24.04
             ext: dll
-            zig_target: aarch64-windows-gnu
+            sm_platform: windows-arm64
     defaults:
       run:
         shell: bash
@@ -114,48 +153,63 @@ jobs:
           fi
           python3 .github/scripts/release_metadata.py "${args[@]}"
           echo "ARCHIVE_NAME=${PLUGIN_ID}_${VERSION}_${{ matrix.goos }}_${{ matrix.goarch }}.zip" >> "${GITHUB_ENV}"
-      - name: Install Zig for cross builds
-        if: matrix.zig_target != ''
+      - name: Install Zig for AI Studio C++ linking
+        if: matrix.goos != 'windows'
+        shell: bash
+        run: |
+          bash .github/scripts/install-zig.sh "${RUNNER_TEMP}/zig"
+      - name: Fetch AI Studio static dependencies
         shell: bash
         run: |
           set -euo pipefail
-          zig_archive="${RUNNER_TEMP}/zig-0.17.0.tar.xz"
-          zig_sha256="1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026"
-          downloaded=0
-          for base in \
-            "https://zigmirror.com" \
-            "https://zig.bcr.ist" \
-            "https://zig.chainsafe.dev" \
-            "https://ziglang.org/download/0.17.0"; do
-            if curl -fsSL --connect-timeout 10 --speed-time 15 --speed-limit 200000 \
-              "${base}/zig-x86_64-linux-0.17.0.tar.xz" -o "${zig_archive}"; then
-              if echo "${zig_sha256}  ${zig_archive}" | sha256sum -c -; then
-                downloaded=1
-                break
-              fi
-            fi
-            rm -f "${zig_archive}"
-          done
-          if [[ "${downloaded}" != "1" ]]; then
-            curl -fsSL "https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz" -o "${zig_archive}"
-          fi
-          echo "${zig_sha256}  ${zig_archive}" | sha256sum -c -
-          mkdir -p "${RUNNER_TEMP}/zig"
-          tar -xJf "${zig_archive}" -C "${RUNNER_TEMP}/zig" --strip-components=1
-          echo "${RUNNER_TEMP}/zig" >> "${GITHUB_PATH}"
-      - name: Configure Windows C compiler
+          deps="${GITHUB_WORKSPACE}/build/aistudio-deps/${{ matrix.sm_platform }}"
+          mkdir -p "${deps}/spidermonkey" "${deps}/libwebp"
+          case "${{ matrix.sm_platform }}" in
+            linux-amd64-glibc228|linux-arm64-glibc228|windows-arm64)
+              sm_base="https://github.com/jianli9158/cpa-plugin-aistudio2api/releases/download/deps-v1"
+              webp_base="${sm_base}"
+              ;;
+            *)
+              sm_base="https://github.com/Mag1cFall/firefox/releases/download/${AISTUDIO_SPIDERMONKEY_VERSION}"
+              webp_base="https://github.com/Mag1cFall/libwebp/releases/download/${AISTUDIO_LIBWEBP_VERSION}"
+              ;;
+          esac
+          curl -fsSL "${sm_base}/spidermonkey-${AISTUDIO_SPIDERMONKEY_VERSION}-${{ matrix.sm_platform }}.tar.gz" | tar -xz -C "${deps}/spidermonkey"
+          curl -fsSL "${webp_base}/libwebp-${AISTUDIO_LIBWEBP_VERSION}-${{ matrix.sm_platform }}.tar.gz" | tar -xz -C "${deps}/libwebp"
+          echo "CGO_CPPFLAGS=-I${deps}/spidermonkey/include -I${deps}/libwebp/include" >> "${GITHUB_ENV}"
+          echo "CGO_LDFLAGS=-L${deps}/spidermonkey/lib -L${deps}/libwebp/lib" >> "${GITHUB_ENV}"
+      - name: Setup LLVM-MinGW for Windows
         if: matrix.goos == 'windows'
         shell: bash
         run: |
           set -euo pipefail
-          wrapper="${RUNNER_TEMP}/zigcc/${{ matrix.goarch }}-w64-mingw32-gcc"
-          mkdir -p "$(dirname "${wrapper}")"
-          cat > "${wrapper}" <<EOF
+          curl -fsSL https://github.com/mstorsjo/llvm-mingw/releases/download/20261020/llvm-mingw-20261020-ucrt-ubuntu-22.04-x86_64.tar.xz | tar -xJ -C "${RUNNER_TEMP}"
+          echo "${RUNNER_TEMP}/llvm-mingw-20261020-ucrt-ubuntu-22.04-x86_64/bin" >> "${GITHUB_PATH}"
+          if [ "${{ matrix.goarch }}" = "arm64" ]; then
+            echo "CC=aarch64-w64-mingw32-clang" >> "${GITHUB_ENV}"
+            echo "CXX=aarch64-w64-mingw32-clang++" >> "${GITHUB_ENV}"
+          else
+            echo "CC=x86_64-w64-mingw32-clang" >> "${GITHUB_ENV}"
+            echo "CXX=x86_64-w64-mingw32-clang++" >> "${GITHUB_ENV}"
+          fi
+      - name: Configure Linux C/C++ compilers
+        if: matrix.goos == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="${RUNNER_TEMP}/zigcc"
+          mkdir -p "${bin}"
+          cat > "${bin}/cc" <<EOF
           #!/bin/sh
           exec zig cc -target ${{ matrix.zig_target }} "\$@"
           EOF
-          chmod +x "${wrapper}"
-          echo "CC=${wrapper}" >> "${GITHUB_ENV}"
+          cat > "${bin}/cxx" <<EOF
+          #!/bin/sh
+          exec zig c++ -target ${{ matrix.zig_target }} "\$@"
+          EOF
+          chmod +x "${bin}/cc" "${bin}/cxx"
+          echo "CC=${bin}/cc" >> "${GITHUB_ENV}"
+          echo "CXX=${bin}/cxx" >> "${GITHUB_ENV}"
       - name: Configure macOS C compiler and TBD stubs
         if: matrix.goos == 'darwin'
         shell: bash
@@ -163,7 +217,7 @@ jobs:
           set -euo pipefail
           stubs="${RUNNER_TEMP}/darwin-stubs"
           mkdir -p "${stubs}/usr/lib" \
-            "${stubs}/System/Library/Frameworks/CoreFoundation.framework" \
+            "${stubs}/System/Library/Frameworks/CoreFoundation.framework/Headers" \
             "${stubs}/System/Library/Frameworks/Security.framework"
           cat > "${stubs}/usr/lib/libresolv.tbd" <<'EOF'
           --- !tapi-tbd
@@ -186,9 +240,27 @@ jobs:
                                  _CFArrayGetValueAtIndex, _CFDataCreate, _CFDataGetBytePtr,
                                  _CFDataGetLength, _CFDateCreate, _CFDictionaryGetValueIfPresent,
                                  _CFEqual, _CFErrorCopyDescription, _CFErrorGetCode,
-                                 _CFNumberGetValue, _CFRelease, _CFStringCreateExternalRepresentation,
-                                 _CFStringCreateWithBytes ]
+                                 _CFLocaleCopyPreferredLanguages, _CFNumberGetValue, _CFRelease,
+                                 _CFStringCreateExternalRepresentation, _CFStringCreateWithBytes,
+                                 _CFStringGetCString ]
           ...
+          EOF
+          cat > "${stubs}/System/Library/Frameworks/CoreFoundation.framework/Headers/CoreFoundation.h" <<'EOF'
+          #ifndef OMC_COREFOUNDATION_STUB_H
+          #define OMC_COREFOUNDATION_STUB_H
+          #include <stdbool.h>
+          #include <stddef.h>
+          typedef const void *CFTypeRef;
+          typedef const struct __CFArray *CFArrayRef;
+          typedef const struct __CFString *CFStringRef;
+          typedef unsigned int CFStringEncoding;
+          enum { kCFStringEncodingUTF8 = 0x08000100U };
+          CFArrayRef CFLocaleCopyPreferredLanguages(void);
+          long CFArrayGetCount(CFArrayRef theArray);
+          const void *CFArrayGetValueAtIndex(CFArrayRef theArray, long idx);
+          bool CFStringGetCString(CFStringRef theString, char *buffer, long bufferSize, CFStringEncoding encoding);
+          void CFRelease(CFTypeRef cf);
+          #endif
           EOF
           cat > "${stubs}/System/Library/Frameworks/Security.framework/Security.tbd" <<'EOF'
           --- !tapi-tbd
@@ -209,8 +281,14 @@ jobs:
           #!/bin/sh
           exec zig cc -target ${{ matrix.zig_target }} -L"${stubs}/usr/lib" -F"${stubs}/System/Library/Frameworks" -Wl,-headerpad_max_install_names "\$@"
           EOF
-          chmod +x "${wrapper}"
+          wrapperxx="${RUNNER_TEMP}/zigcc/${{ matrix.goarch }}-apple-darwin-cxx"
+          cat > "${wrapperxx}" <<EOF
+          #!/bin/sh
+          exec zig c++ -target ${{ matrix.zig_target }} -L"${stubs}/usr/lib" -F"${stubs}/System/Library/Frameworks" -Wl,-headerpad_max_install_names "\$@"
+          EOF
+          chmod +x "${wrapper}" "${wrapperxx}"
           echo "CC=${wrapper}" >> "${GITHUB_ENV}"
+          echo "CXX=${wrapperxx}" >> "${GITHUB_ENV}"
       - name: Download modules
         working-directory: go
         run: go mod download

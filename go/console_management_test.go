@@ -162,7 +162,7 @@ func TestDisabledModelsAreFilteredAndCatalogued(t *testing.T) {
 	if err := json.Unmarshal(resp.Body, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Providers) != 5 {
+	if len(catalog.Providers) != 6 {
 		t.Fatalf("catalog providers = %+v", catalog.Providers)
 	}
 	byID := map[string]consoleProviderModels{}
@@ -180,6 +180,9 @@ func TestDisabledModelsAreFilteredAndCatalogued(t *testing.T) {
 	}
 	if len(byID[miniMaxCodeProvider].Models) == 0 || byID[miniMaxCodeProvider].Name != miniMaxCodeDisplayName {
 		t.Fatalf("MiniMax Code catalog = %+v", byID[miniMaxCodeProvider])
+	}
+	if len(byID[aiStudioProvider].Models) == 0 || byID[aiStudioProvider].Name != aiStudioDisplayName {
+		t.Fatalf("Google AI Studio catalog = %+v", byID[aiStudioProvider])
 	}
 
 	res, _ = handleMethod("management.handle", mustJSON(t, map[string]any{

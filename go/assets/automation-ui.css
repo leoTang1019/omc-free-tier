@@ -450,7 +450,7 @@ details.row-details[open] summary::before { content: "−"; }
 .tab-btn.active .tab-count { background: var(--panel-solid); color: var(--accent-strong); border-color: var(--accent-line); }
 .tab-view { animation: rise .35s cubic-bezier(.2,.8,.2,1) both; }
 
-.provider-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.provider-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .provider-card {
   position: relative; overflow: hidden; display: flex; flex-direction: column; gap: 11px;
   padding: 16px; border: 1px solid var(--line-strong); border-radius: 13px;
@@ -460,6 +460,8 @@ details.row-details[open] summary::before { content: "−"; }
 .provider-card:nth-child(2)::before { background: var(--ember); }
 .provider-card:nth-child(3)::before { background: var(--warn); }
 .provider-card:nth-child(4)::before { background: var(--skip); }
+.provider-card:nth-child(5)::before { background: var(--ember); }
+.provider-card:nth-child(6)::before { background: var(--warn); }
 .provider-card:hover { transform: translate(-1px, -1px); box-shadow: 4px 4px 0 var(--ink-shadow); }
 .provider-card.disabled { opacity: .68; }
 .provider-card.disabled::before { background: var(--skip); }

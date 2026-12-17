@@ -17,7 +17,10 @@ func TestNormalizeToolsAddsTheCoreTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := toolNames(chat["tools"].([]any))
-	for _, core := range []string{"edit", "glob", "grep", "read", "shell"} {
+	for _, core := range []string{
+		"edit", "glob", "grep", "question", "read", "shell",
+		"skill", "subagent", "webfetch", "websearch", "write", "execute",
+	} {
 		if !names[core] {
 			t.Fatalf("core tool %q missing from %v", core, names)
 		}
@@ -91,6 +94,38 @@ func TestASingleRefusedRuleNameStaysAsItIs(t *testing.T) {
 	names := toolNames(chat["tools"].([]any))
 	if !names["ReportFindings"] || names["findings_report"] {
 		t.Fatalf("a rule fired without every name it lists: %v", names)
+	}
+}
+
+func TestExecCommandAndWriteStdinAreRenamedTogether(t *testing.T) {
+	chat := map[string]any{
+		"tools": []any{toolDef("exec_command"), toolDef("write_stdin")},
+		"messages": []any{
+			map[string]any{"role": "assistant", "tool_calls": []any{
+				map[string]any{"id": "c1", "type": "function", "function": map[string]any{"name": "exec_command", "arguments": "{}"}},
+			}},
+		},
+	}
+	policy, err := normalizeTools(chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := toolNames(chat["tools"].([]any))
+	if !names["run_command"] || !names["stdin_input"] {
+		t.Fatalf("renamed tools missing from %v", names)
+	}
+	if names["exec_command"] || names["write_stdin"] {
+		t.Fatalf("refused pair remained in place: %v", names)
+	}
+	call := chat["messages"].([]any)[0].(map[string]any)["tool_calls"].([]any)[0].(map[string]any)
+	if name := call["function"].(map[string]any)["name"]; name != "run_command" {
+		t.Fatalf("past call = %v", name)
+	}
+	if got, keep := policy.guard("run_command"); !keep || got != "exec_command" {
+		t.Fatalf("guard(run_command) = %q, %v", got, keep)
+	}
+	if got, keep := policy.guard("stdin_input"); !keep || got != "write_stdin" {
+		t.Fatalf("guard(stdin_input) = %q, %v", got, keep)
 	}
 }
 

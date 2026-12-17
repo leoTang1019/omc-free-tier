@@ -8,15 +8,19 @@
   registration with `plugin schema version 10 is not supported`.
 - **CPA v8.0.49 or later** to load the plugin (schema 10 first shipped there), and
   **CPA v8.0.51 or later** for distinct per-entry names and logos on the WorkBuddy,
-  WorkBuddy AI and OpenCode Zen Free cards. On an older host the identifiers still
+  WorkBuddy AI, OpenCode Zen Free and Google AI Studio cards. On an older host the identifiers still
   work with the plugin's own default decoration.
-- Go 1.27.1 for local development. Release builds are produced by CI.
+- Go 1.27.4 for local development. Google AI Studio links prebuilt SpiderMonkey and
+  libwebp static libraries; the Makefile downloads the host target's dependencies
+  (`make aistudio-deps`) and wraps Zig 0.17.0 on Linux/macOS when no compiler is
+  supplied. Windows builds use LLVM-MinGW via `CC`/`CXX`. Release builds are
+  produced by CI.
 
 Live sign-in and chat are not covered by an offline test. The unit tests drive
 upstream calls through fake senders, so the request and response shapes are
-checked, but live OAuth for WorkBuddy / MiniMax Code / OpenCode Zen and live API-key calls for
-SenseNova still need real accounts. Verify against your own accounts before
-relying on a build, and report what you observe.
+checked, but live OAuth for WorkBuddy / MiniMax Code / OpenCode Zen / Google AI
+Studio and live API-key calls for SenseNova still need real accounts. Verify
+against your own accounts before relying on a build, and report what you observe.
 
 ## Install from the plugin store
 
@@ -87,10 +91,22 @@ plugins:
         max_concurrency: 1
         base_url: https://token.sensenova.cn/v1
         exclude_models: []
+      modelscope:
+        max_concurrency: 1
+        base_url: https://api-inference.modelscope.cn/v1
+        exclude_models: []
       minimax_code:
         max_concurrency: 2
         region: cn
         base_url: ""
+        exclude_models: []
+      aistudio2api:
+        data_dir: "~/.aistudio2api"
+        proxy: ""
+        warm_workers: 2
+        max_active_workers: 5
+        per_account_concurrency: 2
+        enable_assistant_models: false
         exclude_models: []
 ```
 
@@ -99,8 +115,9 @@ the management API) is documented in [AUTOMATION.md](AUTOMATION.md).
 
 The plugin also registers an authenticated **OMC Free Tier 控制台** page in CPA's
 plugin pages sidebar (`/v0/resource/plugins/omc-free-tier/automation`). It manages
-multiple WorkBuddy / WorkBuddy AI / MiniMax Code OAuth accounts, multiple SenseNova API keys, the
-single OpenCode Zen Free keyless credential, per-provider enable/disable switches,
+multiple WorkBuddy / WorkBuddy AI / MiniMax Code / Google AI Studio OAuth accounts,
+multiple SenseNova API keys, the single OpenCode Zen Free keyless credential,
+per-provider enable/disable switches,
 per-model enable/disable switches, provider settings, and the WorkBuddy automation
 scheduler. Provider and model switches update `disabled_providers` and
 `disabled_models` (or the existing per-provider `exclude_models` lists) through
@@ -182,7 +199,7 @@ macOS and Windows on both amd64 and arm64 are built by the release workflow when
 
 ## Sign in and account setup
 
-The plugin registers five OAuth-style login cards. SenseNova is intentionally not
+The plugin registers six OAuth-style login cards. SenseNova is intentionally not
 one of them because it uses API-key credentials:
 
 | Entry identifier | Service | API host / behaviour |
@@ -192,14 +209,18 @@ one of them because it uses API-key credentials:
 | `opencode-zen-free` | OpenCode Zen Free | Keyless; first poll returns the public credential |
 | `minimax-code` | MiniMax Code (China) | `https://agent.minimax.cn` device-code OAuth |
 | `minimax-code-global` | MiniMax Code (Global) | `https://agent.minimax.io` device-code OAuth |
+| `aistudio2api` | Google AI Studio | Local browser sign-in on the CPA machine, or import an AI Studio credential JSON |
 
 The China WorkBuddy card carries WorkBuddy's mark, the international card carries
-CodeBuddy's mark, OpenCode Zen uses its own mark, and both MiniMax Code cards use
-MiniMax's mark. WorkBuddy's two entries share
+CodeBuddy's mark, OpenCode Zen uses its own mark, both MiniMax Code cards use
+MiniMax's mark, and Google AI Studio uses the plugin's AI Studio star mark.
+WorkBuddy's two entries share
 the `"type": "workbuddy"` credential and executor. OpenCode Zen stores its own
 `"type": "opencode-zen-free"` public credential. MiniMax Code entries share the
 `"type": "minimax-code"` credential shape and executor while recording their region
-in `region` and `oauth_provider`. On CPA v8.0.51+, each entry renders
+in `region` and `oauth_provider`. Google AI Studio stores `"type": "aistudio2api"`
+with `account_id` / `storage_state` and accepts the credential aliases `aistudio`
+and `google-aistudio` when parsing or routing. On CPA v8.0.51+, each entry renders
 as a card with its own name and logo.
 
 Start a login through CPA's shared OAuth endpoint, which is the one plugin providers
@@ -211,15 +232,17 @@ GET /v8/management/oauth/auth-url?provider=workbuddy-ai
 GET /v8/management/oauth/auth-url?provider=opencode-zen-free
 GET /v8/management/oauth/auth-url?provider=minimax-code
 GET /v8/management/oauth/auth-url?provider=minimax-code-global
+GET /v8/management/oauth/auth-url?provider=aistudio2api
 ```
 
 The caller must supply the management key in the `Authorization: Bearer ...`
 header. Do not put the key in a URL. Use the URL returned by CPA to complete the
 sign-in in the browser. A request without that header cannot initiate a flow.
 Public plugin resources serve only the static `logo.png`, `workbuddy.svg`,
-`codebuddy-color.svg`, `zen.png`, `sensenova.png`, `minimax.png`, `omc.json` assets and the
-management console page resources; other paths answer 404 and a non-GET request
-answers 405. Public resources never call host callbacks or start a login.
+`codebuddy-color.svg`, `zen.png`, `sensenova.png`, `minimax.png`, `aistudio.svg`,
+`aistudio-login` (sign-in instructions), `omc.json` assets and the management
+console page resources; other paths answer 404 and a non-GET request answers 405.
+Public resources never call host callbacks or start a login.
 
 Build resolution order is: the entry the request names, then a `site` value in the
 login request's metadata, then the configured `site`, then WorkBuddy. The entry
@@ -363,6 +386,53 @@ never echoes the API key. Re-submitting the same key replaces the same file.
   documented quota API. The plugin reports `SenseNova Free (Public Beta)` and empty
   buckets instead of inventing remaining balances.
 
+## ModelScope API-Inference
+
+Create a ModelScope access token in the ModelScope console and save an auth file
+in CPA's auth directory:
+
+```json
+{
+  "type": "modelscope",
+  "api_key": "ms-...",
+  "label": "ModelScope Team",
+  "base_url": "https://api-inference.modelscope.cn/v1"
+}
+```
+
+`label`, `name`, `email` and `base_url` are optional. `access_token` is accepted
+as an alias for `api_key` on import. The provider key is `modelscope`, and
+host-managed auth fields are preserved.
+
+You can also save a token through the authenticated management API:
+
+```text
+POST /v0/management/plugins/omc-free-tier/modelscope/accounts
+Authorization: Bearer <management-key>
+Content-Type: application/json
+
+{"api_key":"ms-...","label":"ModelScope Team","base_url":"https://api-inference.modelscope.cn/v1"}
+```
+
+The response returns only the generated auth-file name, label and provider; it
+never echoes the token. Re-submitting the same token replaces the same file.
+
+- Model discovery: `GET {base_url}/models` with `Authorization: Bearer <token>`.
+  Known non-chat IDs are filtered out, catalogue keys remain case-preserved
+  upstream, and CPA routing IDs are lowercase. The last listing is cached for one
+  minute.
+- Chat execution: `POST {base_url}/chat/completions`, always requesting an
+  upstream stream with `stream_options.include_usage=true`. Streaming requests are
+  forwarded as framed SSE events; non-streaming requests are aggregated while
+  preserving reasoning fields.
+- Request normalization and error mapping follow the SenseNova rules: `developer`
+  becomes `system`, `max_completion_tokens` becomes `max_tokens`, account
+  rate/quota limits become `rate_limited` with a capped retry hint, and model
+  refusals become `unknown_model`.
+- Quota: ModelScope exposes Magicube consumption in its console. The plugin
+  reports `ModelScope Free (API-Inference)` and empty buckets rather than
+  inventing a balance.
+
 ## OpenCode Zen Free
 
 The `opencode-zen-free` credential is keyless: the shared key is `Bearer public`,
@@ -371,11 +441,14 @@ Signing in again replaces that one file. There is no personal free-tier account.
 
 - The provider follows OpenCode 2's request identity and tools: updater-derived
   `User-Agent`, `x-opencode-client: cli`, trace headers, project/session IDs, the
-  `<env>` block, and the five core tool stand-ins.
+  `<env>` block, and the twelve core tool stand-ins.
 - Model discovery uses Zen's live list and caches the last good list beside the auth
   material. Retired models, SystemOne models and non-chat protocols are excluded.
 - Streaming holds tool calls until arguments are complete and closes streams with
   the refusal's real status when an error arrives inside an HTTP 200 stream.
+- Chat requests use a Bun-shaped TLS 1.3 connection by default, prefer IPv6, and
+  ignore ambient proxy variables; set `proxy_url` on the credential for an
+  explicit HTTP, HTTPS or SOCKS5 proxy, or `"direct"` to enforce direct access.
 - A shared daily `FreeUsageLimitError` cools the credential and carries the next
   00:00 UTC reset as a retry hint. Other 429s stay model-scoped.
 - Configuration lives under `opencode_zen`: `max_concurrency` (default 2),
@@ -432,19 +505,80 @@ Configuration lives under `minimax_code`: `max_concurrency` (default 2), `region
 gateway override, and `exclude_models`. The account's region determines the host;
 an account's token is never sent to the other site.
 
+## Google AI Studio accounts
+
+Google AI Studio support is embedded from the MIT-licensed
+`Akias86/cpa-plugin-aistudio2api` runtime. It keeps the upstream provider key
+`aistudio2api` and credential format, so auth files copied from that standalone
+plugin remain valid.
+
+### Sign-in and import
+
+1. Start `GET /v8/management/oauth/auth-url?provider=aistudio2api` through CPA's
+   authenticated OAuth flow (the console's **+ Google AI Studio** button does
+   this).
+2. The plugin opens an isolated Chrome / Edge / Brave window on the machine
+   running CPA and waits up to 10 minutes for Google sign-in. Complete sign-in in
+   that window; the `/aistudio-login` instructions page may be closed once the
+   browser window is open.
+3. Polling returns an auth file named `aistudio2api-<account>.json` with
+   `"type": "aistudio2api"` and the captured `storage_state`.
+
+When no local browser is available, import an AI Studio credential JSON through
+CPA's credential manager. It must carry a valid `storage_state` cookie jar (or
+`cookies` / `cookie_header`) and `account_id` or `email`; the parser rejects an
+empty or mismatched session. Host-managed fields such as `note`, `priority`,
+`proxy_url`, `headers` and `disabled` are preserved.
+
+### Data directory, models and execution
+
+- `aistudio2api.data_dir` defaults to `~/.aistudio2api` (compatible with the
+  standalone plugin). Session state lives under its private `accounts/`
+  subdirectory (`0700` directory, `0600` files). Override `data_dir` to keep it
+  beside another CPA data root.
+- Model discovery comes from the account's AI Studio catalog with the shipped
+  fallback list. With `provider_model_prefix: true`, IDs are published as
+  `aistudio2api/<model>` (for example `aistudio2api/gemini-3.8-flash`) and
+  display names as `Google AI Studio · <name>`. The executor strips that prefix
+  and the legacy `aistudio/` prefix before resolving the model.
+- `-build` code-assistant models are hidden unless
+  `aistudio2api.enable_assistant_models: true`. Keep the default `false` on
+  normal accounts: Google restricts accounts that create many Applets heavily.
+  This switch is also available in the console's Settings tab with a warning.
+- Requests use the embedded runtime's MakerSuite/Build stack, in-process
+  SpiderMonkey BotGuard WAA engine and browser fingerprint profile. CPA translates
+  OpenAI chat completions to the provider formats expected by the executor; both
+  streaming and non-streaming chat are supported, including tools, reasoning,
+  images and usage.
+- The plugin context also accepts the aliases `aistudio` and `google-aistudio`
+  in credential `type` / `provider` fields, `disabled_providers`,
+  `disabled_models` and parse routing; the canonical provider key remains
+  `aistudio2api`.
+- Configuration keys under `aistudio2api`: `data_dir`, `proxy` (default
+  HTTP/SOCKS5 proxy), `warm_workers` (`0` disables WAA prewarming),
+  `max_active_workers`, `per_account_concurrency`, `max_regenerations`,
+  `enable_assistant_models`, `search_model_aliases`, `hide_models`,
+  `exclude_models` and pass-through upstream options (`waa_backend`,
+  `model_aliases`, `allowed_mcp_hosts`, `allowed_webhook_hosts`, etc.).
+- Quota reads report the account's catalog model count, benefit tier and
+  per-model cooldown readiness rather than inventing a quota balance. Clearing
+  cooldowns through `quota.reset` is supported by the embedded runtime when the
+  host sends it for `aistudio2api`.
+
 ## Models and routing
 
-SenseNova and OpenCode Zen use their own discovery rules described above. For
+SenseNova, OpenCode Zen and Google AI Studio use their own discovery rules described above. For
 WorkBuddy, model IDs are the ids of the build's `/v3/config`, lowercased for CPA
 routing. The plugin reads the `cli` agent's model list from that config once per
 credential and caches it for ten minutes; a lookup that misses refreshes it once.
 
 With `provider_model_prefix: true` (the default), the plugin qualifies every
 published model ID with the provider instance: `workbuddy/<id>` for the China
-build, `workbuddy-ai/<id>` for the international build, `sensenova/<id>` and
-`opencode-zen-free/<id>`. The display name is prefixed with the human provider
-label (`WorkBuddy`, `WorkBuddy AI`, `SenseNova`, `OpenCode Zen`), unless the
-name already starts with that label. This keeps duplicate models such as
+build, `workbuddy-ai/<id>` for the international build, `sensenova/<id>`,
+`modelscope/<id>`, `opencode-zen-free/<id>` and `aistudio2api/<id>`. The display
+name is prefixed with the human provider label (`WorkBuddy`, `WorkBuddy AI`,
+`SenseNova`, `ModelScope`, `OpenCode Zen`, `Google AI Studio`), unless the name
+already starts with that label. This keeps duplicate models such as
 `glm-5.3` from WorkBuddy, WorkBuddy AI and SenseNova as separate picker entries
 with separate routing. Executors strip the provider tag, and an outer CPA auth
 prefix if present, before resolving the upstream catalogue key. Set
@@ -558,8 +692,8 @@ POST /v8/management/plugins/omc-free-tier/quota
 ```
 
 `GET` describes the plugin's supported providers (`workbuddy`, `sensenova`,
-`opencode-zen-free`, `minimax-code`), display name `OMC Free Tier`, reset not
-supported. For a
+`modelscope`, `opencode-zen-free`, `minimax-code`, `aistudio2api`), display name
+`OMC Free Tier`, reset not supported. For a
 WorkBuddy credential, `POST` fetches its credits from
 `POST /billing/meter/get-user-resource-summary` and the plan's cycle from
 `POST /billing/meter/get-user-resource` beside it. Neither call renews the
@@ -572,9 +706,14 @@ membership summary (`remaining`, optional `free`/`purchased`, and
 If the window endpoint fails, the membership summary is still returned; without
 a Token Plan the plugin reports the op-credit balance and no windows.
 
-For `sensenova` and `opencode-zen-free`, `POST` returns the plan name and empty
-buckets because neither service documents a remaining-balance API; no balance is
-invented.
+For `sensenova`, `modelscope` and `opencode-zen-free`, `POST` returns the plan
+name and empty buckets because neither service documents a remaining-balance API;
+no balance is invented.
+
+For `aistudio2api`, `POST` returns the account's catalog model count, benefit
+tier and cooldown readiness. The embedded runtime reports a 0–1 readiness
+fraction from active model cooldowns and their reset times instead of fabricating
+a credit balance.
 
 The response is normalized into a subscription and one group of buckets:
 
@@ -677,8 +816,20 @@ Other behaviour worth knowing:
 - **SenseNova does not appear in the OAuth list:** that is intentional. Add a
   `sensenova-*.json` API-key auth file with `"type": "sensenova"`; the plugin then
   exposes models under provider key `sensenova`.
+- **ModelScope does not appear in the OAuth list:** that is also intentional. Add
+  a `modelscope-*.json` API-key auth file with `"type": "modelscope"`; the plugin
+  exposes models under provider key `modelscope`.
 - **OpenCode Zen card completes without a browser:** expected. Its free tier uses
   the shared public key and the first poll returns the credential.
+- **Google AI Studio says local browser sign-in is unavailable:** the machine
+  running CPA has no Chrome / Edge / Brave. Install one there, set
+  `AISTUDIO2API_NO_AUTO_BROWSER` to force import mode, or import an AI Studio
+  credential JSON through CPA's credential manager.
+- **`-build` AI Studio models are missing:** expected. Set
+  `aistudio2api.enable_assistant_models: true` only on disposable test accounts.
+- **Google AI Studio credentials are not recognized:** check that the JSON uses
+  `"type": "aistudio2api"` with a non-empty `storage_state` cookie jar; the
+  aliases `aistudio` and `google-aistudio` are also accepted.
 - **`unknown login entry: use workbuddy or workbuddy-ai` or `invalid login site: use
   workbuddy or workbuddy-ai`:** the login was started with another provider key or
   with an invalid `site` value. Start it from the `workbuddy` or `workbuddy-ai`

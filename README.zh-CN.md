@@ -16,7 +16,7 @@
 <p align="center">
   面向 Oh-My-CPA 的多厂商免费额度 AI 插件，兼容
   <a href="https://github.com/router-for-me/CLIProxyAPI">CLIProxyAPI</a>：
-  WorkBuddy、WorkBuddy AI、MiniMax Code、SenseNova 与 OpenCode Zen Free
+  WorkBuddy、WorkBuddy AI、MiniMax Code、SenseNova、ModelScope、OpenCode Zen Free 与 Google AI Studio
 </p>
 
 <p align="center">
@@ -31,8 +31,8 @@
 </p>
 
 OMC Free Tier 是一个原生 CLIProxyAPI 多厂商插件，把多个免费 AI 服务统一接入同一个
-provider 集合：WorkBuddy / WorkBuddy AI / MiniMax Code OAuth、SenseNova 公测免费 API，以及 OpenCode
-Zen 的免密免费模型。插件提供模型发现、OpenAI 兼容对话执行、标准化配额元数据和可选的
+provider 集合：WorkBuddy / WorkBuddy AI / MiniMax Code / Google AI Studio OAuth、SenseNova 公测
+免费 API、ModelScope API-Inference，以及 OpenCode Zen 的免密免费模型。插件提供模型发现、OpenAI 兼容对话执行、标准化配额元数据和可选的
 WorkBuddy 服务端自动化，无需独立进程，也无需桌面客户端。
 
 本项目是 [Oh-My-CPA](https://github.com/WizisCool/oh-my-cpa) 生态的一部分。插件、商店和
@@ -47,13 +47,17 @@ WorkBuddy 服务端自动化，无需独立进程，也无需桌面客户端。
 | MiniMax Code（中国版） | `minimax-code` | OAuth 卡片 `minimax-code`（设备码） | `https://agent.minimax.cn` |
 | MiniMax Code（国际版） | `minimax-code` | OAuth 卡片 `minimax-code-global`（设备码） | `https://agent.minimax.io` |
 | SenseNova（公测免费） | `sensenova` | API Key 凭证文件（`"type": "sensenova"`） | `https://token.sensenova.cn/v1` |
+| ModelScope API-Inference | `modelscope` | API Key 凭证文件（`"type": "modelscope"`） | `https://api-inference.modelscope.cn/v1` |
 | OpenCode Zen Free | `opencode-zen-free` | 免密卡片 `opencode-zen-free`（首次轮询即完成） | `https://opencode.ai/inference/openai/v1` |
+| Google AI Studio | `aistudio2api` | OAuth 卡片 `aistudio2api`（本机浏览器）或导入 AI Studio 凭证 JSON | `https://aistudio.google.com` |
 
 各服务共用同一个插件后端，但凭证、模型列表、并发限制和配额边界彼此隔离。
 
 插件默认给每个对外发布的模型加上供应商标识：模型 ID 为 `workbuddy/<id>`、
-`workbuddy-ai/<id>`、`minimax-code/<id>`、`sensenova/<id>` 或 `opencode-zen-free/<id>`，显示名以供应商名称
-开头，例如 `SenseNova · GLM-5.3`、`WorkBuddy AI · GLM-5.3`。这样在 Codex 等客户端的
+`workbuddy-ai/<id>`、`minimax-code/<id>`、`sensenova/<id>`、`modelscope/<id>`、
+`opencode-zen-free/<id>` 或 `aistudio2api/<id>`，显示名以供应商名称开头，例如
+`SenseNova · GLM-5.3`、`ModelScope · GLM-5.2`、`WorkBuddy AI · GLM-5.3`、
+`Google AI Studio · Gemini 4 Argon`。这样在 Codex 等客户端的
 模型选择器中，同一上游模型由不同供应商提供时也能区分并精确路由到所选供应商。执行器
 在发往上游前会去掉供应商标识，上游目录 key 仍保持原样。将 `provider_model_prefix`
 设为 `false` 可恢复原来的无前缀模型 ID 和显示名。
@@ -131,6 +135,34 @@ SenseNova 公测免费服务通过 [platform.sensenova.cn/docs](https://platform
 并把按 key 的 429 / 424 限流映射为带退避提示的 `rate_limited`。SenseNova 的积分余额目前
 只在控制台展示，因此配额视图只标明套餐，不编造剩余比例。每个 key 的并发默认值为 1。
 
+## ModelScope API-Inference
+
+ModelScope API-Inference 使用控制台创建的访问令牌。它属于 API Key provider，不是 OAuth
+provider，因此插件不会为它增加 OAuth 登录卡。
+
+在 CPA 的认证目录中添加凭证文件（例如 `auths/modelscope-team.json`）：
+
+```json
+{
+  "type": "modelscope",
+  "api_key": "ms-...",
+  "label": "ModelScope Team",
+  "base_url": "https://api-inference.modelscope.cn/v1"
+}
+```
+
+`label`、`name`、`email`、`base_url` 均可选；导入时也接受 `access_token` 作为
+`api_key` 的别名。宿主管理字段会被保留。
+
+也可以通过受认证管理接口
+`POST /v0/management/plugins/omc-free-tier/modelscope/accounts` 保存令牌，JSON 字段为
+`api_key`，可选 `label` 与 `base_url`；接口不会回显令牌。
+
+插件通过 `GET /v1/models` 发现聊天模型，过滤已知非对话 ID，再通过
+`POST /v1/chat/completions` 执行对话。它遵循与 SenseNova 相同的 OpenAI 兼容规则，将账号
+限流映射为带退避提示的 `rate_limited`，并在配额视图中标注 ModelScope 免费套餐而不编造魔粒
+余额。每个 key 的并发默认值为 1。
+
 ## OpenCode Zen Free
 
 OpenCode Zen 免费层使用 OpenCode 的公共身份（`Bearer public`），没有个人账号或 API Key。
@@ -138,10 +170,32 @@ OpenCode Zen 免费层使用 OpenCode 的公共身份（`Bearer public`），没
 
 该实现遵循 OpenCode 2 的请求身份：从 OpenCode 更新接口获取的 `User-Agent`、
 `x-opencode-client: cli`、`b3` / `traceparent` 追踪头、项目与会话 ID、`<env>` 块，以及
-五个核心工具占位。插件从 Zen 实时列表发现免费对话模型，排除已下线、SystemOne 和非 Chat
+十二个核心工具占位。插件从 Zen 实时列表发现免费对话模型，排除已下线、SystemOne 和非 Chat
 Completions 模型，在工具调用参数完整后才下发，并将共享每日额度 `FreeUsageLimitError`
 映射到下一个 00:00 UTC 重置时间。实现移植自 MIT 许可的 `omc-opencode-zen-free` 项目，
 协议来源记录在 [NOTICE.md](NOTICE.md)。
+对话请求使用 Bun 形态的 TLS 指纹，优先 IPv6 且默认保持直连；只有凭证配置了显式
+`proxy_url` 时才走代理。
+
+## Google AI Studio
+
+Google AI Studio 支持内嵌了来自 MIT 许可项目
+[`Akias86/cpa-plugin-aistudio2api`](https://github.com/Akias86/cpa-plugin-aistudio2api)
+（上游为 `Mag1cFall/AIStudio2API`）的运行时，并沿用上游 provider key `aistudio2api`、
+凭证格式和默认数据目录 `~/.aistudio2api`，从独立插件迁移的凭证可以直接复用。
+
+- `aistudio2api` OAuth 卡片会在运行 CPA 的机器上启动独立的 Chrome / Edge / Brave
+  登录窗口。本机没有浏览器时，也可在宿主凭证管理中导入 AI Studio 凭证 JSON
+  （`"type": "aistudio2api"`，包含 `storage_state` cookie 或 `cookie_header`）。
+- 内嵌运行时使用进程内 SpiderMonkey BotGuard WAA 引擎和浏览器身份栈，自行负责模型发现、
+  上游协议转换与冷却处理。
+- `-build` 代码助手模型默认关闭（`enable_assistant_models: false`），因为 Google 会对
+  频繁使用此类模型的账号触发限制；仅建议在一次性测试账号中显式开启。
+- 支持 Google 思考等级后缀、`-search` 别名，以及流式和非流式 OpenAI 对话补全。
+- 配置位于 `aistudio2api`：`data_dir`（默认 `~/.aistudio2api`）、`proxy`、`warm_workers`、
+  `max_active_workers`、`per_account_concurrency`、`enable_assistant_models`、
+  `max_regenerations`、`search_model_aliases`、`hide_models` 与 `exclude_models`。上游选项如
+  `waa_backend`、`model_aliases`、`allowed_mcp_hosts` 会原样传递。
 
 ## 安装
 
@@ -159,7 +213,7 @@ plugins:
 ```
 
 从插件商店安装 `omc-free-tier`，随后即可使用 WorkBuddy / WorkBuddy AI / MiniMax Code /
-OpenCode Zen Free 的 OAuth 卡片，并按上文添加 SenseNova API Key 凭证文件。
+OpenCode Zen Free / Google AI Studio 的 OAuth 卡片，并按上文添加 SenseNova API Key 凭证文件。
 
 ## 图形化管理控制台
 
@@ -169,18 +223,18 @@ OpenCode Zen Free 的 OAuth 卡片，并按上文添加 SenseNova API Key 凭证
 
 - **概览**：启用/停用各供应商，查看账号数、模型数以及 WorkBuddy 自动化摘要。
 - **账号**：统一列出、启停、刷新和删除各供应商凭证；支持 WorkBuddy、WorkBuddy AI、
-  MiniMax Code 中国版/国际版和 OpenCode Zen Free 的 OAuth 添加流程，以及多次提交不同
-  SenseNova API Key 来配置多账号。
+  MiniMax Code 中国版/国际版、OpenCode Zen Free 和 Google AI Studio 的 OAuth 添加流程，以及
+  多次提交不同 SenseNova API Key 来配置多账号。
 - **模型**：按供应商查看模型目录，可逐个启停或整家供应商一键启停；修改写入
   `disabled_models` / `exclude_models`，由 CPA 热重载插件生效。
 - **配置**：编辑 WorkBuddy 并发与客户端版本、SenseNova 并发与 Base URL、OpenCode Zen
-  并发与版本、MiniMax Code 并发/站点/Gateway 地址，以及 Codex 等客户端中模型 ID /
-  名称的供应商标识开关。
+  并发与版本、MiniMax Code 并发/站点/Gateway 地址、Google AI Studio 数据目录/代理/并发/
+  `-build` 开关，以及 Codex 等客户端中模型 ID / 名称的供应商标识开关。
 - **WorkBuddy 自动化**：保留原有调度、手动运行、账号状态与执行记录界面。
 
-WorkBuddy、WorkBuddy AI、MiniMax Code 和 SenseNova 均支持任意数量的账号或 Key；OpenCode Zen Free
-只有一个共享免密凭证，重复添加会替换该凭证。停用供应商或模型不会删除凭证和配置，只是
-停止向 CPA 发布对应模型并拒绝执行。
+WorkBuddy、WorkBuddy AI、MiniMax Code、SenseNova 和 Google AI Studio 均支持任意数量的账号
+或 Key；OpenCode Zen Free 只有一个共享免密凭证，重复添加会替换该凭证。停用供应商或模型
+不会删除凭证和配置，只是停止向 CPA 发布对应模型并拒绝执行。
 
 > 从 `omc-workbuddy-oauth` 升级时：插件、商店标识和配置键已改为 `omc-free-tier`。已有的
 > `"type": "workbuddy"` 凭证文件仍然有效，只需把原 WorkBuddy 配置迁移到
@@ -203,7 +257,7 @@ WorkBuddy、WorkBuddy AI、MiniMax Code 和 SenseNova 均支持任意数量的�
 | `exclude_models` | array | `[]` | WorkBuddy 永不发布的模型 ID |
 | `sanitize_fingerprints` | boolean | `true` | 清洗会触发 WorkBuddy `11128` 的已知编码代理指纹模板 |
 | `provider_model_prefix` | boolean | `true` | 给对外发布的模型 ID 和显示名加上供应商标识（如 `workbuddy-ai/glm-5.3`、`WorkBuddy AI · GLM-5.3`）；设为 `false` 可保留无前缀的旧 ID 与名称 |
-| `disabled_providers` | array | `[]` | 在路由层停用的供应商实例：`workbuddy`、`workbuddy-ai`、`sensenova`、`opencode-zen-free`、`minimax-code` |
+| `disabled_providers` | array | `[]` | 在路由层停用的供应商实例：`workbuddy`、`workbuddy-ai`、`sensenova`、`modelscope`、`opencode-zen-free`、`minimax-code`、`aistudio2api` |
 | `disabled_models` | array | `[]` | 在路由层停用的模型，格式为 `provider:model`，模型部分使用不带供应商前缀的原始目录 ID（例如 `sensenova:glm-5.3`，不受 `provider_model_prefix` 影响） |
 | `automation` | object | 关闭 | WorkBuddy 签到 / 任务中心 / 成长中心自动化；见 [docs/AUTOMATION.md](docs/AUTOMATION.md) |
 | `opencode_zen.max_concurrency` | integer | `2` | OpenCode Zen 每凭证并发请求数（1–100） |
@@ -212,10 +266,20 @@ WorkBuddy、WorkBuddy AI、MiniMax Code 和 SenseNova 均支持任意数量的�
 | `sensenova.max_concurrency` | integer | `1` | SenseNova 每凭证并发请求数（1–100） |
 | `sensenova.base_url` | string | `https://token.sensenova.cn/v1` | SenseNova OpenAI 兼容 API 基址 |
 | `sensenova.exclude_models` | array | `[]` | SenseNova 永不发布的模型 ID |
+| `modelscope.max_concurrency` | integer | `1` | ModelScope 每凭证并发请求数（1–100） |
+| `modelscope.base_url` | string | `https://api-inference.modelscope.cn/v1` | ModelScope OpenAI 兼容 API 基址 |
+| `modelscope.exclude_models` | array | `[]` | ModelScope 永不发布的模型 ID |
 | `minimax_code.max_concurrency` | integer | `2` | MiniMax Code 每凭证并发请求数（1–100） |
 | `minimax_code.region` | enum | `cn` | 登录未指定入口时的 MiniMax Code 兜底站点：`cn` 或 `global` |
 | `minimax_code.base_url` | string | 空 | 可选 MiniMax Code Gateway 基址覆盖 |
 | `minimax_code.exclude_models` | array | `[]` | MiniMax Code 永不发布的模型 ID |
+| `aistudio2api.data_dir` | string | `~/.aistudio2api` | AI Studio 私有会话缓存目录 |
+| `aistudio2api.proxy` | string | 空 | 可选 AI Studio 默认 HTTP/SOCKS5 代理 |
+| `aistudio2api.per_account_concurrency` | integer | `2` | 每个 AI Studio 账号的并发生成请求数（1–100） |
+| `aistudio2api.warm_workers` | integer | `2` | BotGuard WAA 预热工作线程数（`0` 表示不预热） |
+| `aistudio2api.max_active_workers` | integer | `5` | 最大活跃 BotGuard WAA 工作线程数 |
+| `aistudio2api.enable_assistant_models` | boolean | `false` | 是否公开高风险 `-build` 代码助手模型 |
+| `aistudio2api.exclude_models` | array | `[]` | AI Studio 永不发布的模型 ID |
 
 WorkBuddy 会拒绝 `User-Agent` 不以 `WorkBuddy/<version>` 开头的对话（错误 `10085`），
 因此其版本字段保持可配置。
@@ -223,7 +287,8 @@ WorkBuddy 会拒绝 `User-Agent` 不以 `WorkBuddy/<version>` 开头的对话（
 ## 公共资源与安全
 
 公共插件资源都是被动 GET 字节：`logo.png`、`workbuddy.svg`、`codebuddy-color.svg`、
-`zen.png`、`sensenova.png`、`minimax.png`、可选的 `omc.json` 声明，以及多提供商控制台页面
+`zen.png`、`sensenova.png`、`minimax.png`、`aistudio.svg`、AI Studio 登录说明页
+`aistudio-login`、可选的 `omc.json` 声明，以及多提供商控制台页面
 （`automation`、`automation.css`、`automation.js`）。这些路由不能发起登录、读取认证目录、
 调用宿主回调，也不会根据查询参数执行动作。
 
@@ -232,20 +297,20 @@ OAuth 发起、轮询和会话管理使用 CPA 原生受认证管理 API。自�
 
 ## 开发
 
-插件实现位于 [`go/`](go/)。下载依赖后，测试可离线运行：
+插件实现位于 [`go/`](go/)。Google AI Studio 会静态链接预构建的 SpiderMonkey 与 libwebp
+库；Makefile 会下载当前宿主目标的依赖（`make aistudio-deps`），并在未指定编译器时自动使用
+Zig 0.17.0 包装器。依赖就绪后，测试可离线运行：
 
 ```sh
-cd go
-go mod download
-GOPROXY=off GOSUMDB=off go test ./...
-GOPROXY=off GOSUMDB=off go vet ./...
+make test
+make vet
 ```
 
-本机原生构建（需要 `CGO_ENABLED=1` 和 C 编译器）：
+本机原生构建（需要 `CGO_ENABLED=1`、Go 1.27.4+，以及用于链接静态运行时的
+Linux/macOS Zig 0.17.0 或 Windows LLVM-MinGW）：
 
 ```sh
-cd go
-CGO_ENABLED=1 go build -buildmode=c-shared -o ../build/omc-free-tier.so .
+make build
 ```
 
 macOS 使用 `.dylib`，Windows 使用 `.dll`。`build/` 已被 git 忽略。
@@ -277,8 +342,10 @@ assets/codebuddy-color.svg  WorkBuddy AI 的 CodeBuddy 标识
 assets/zen.png              OpenCode Zen 标识
 assets/sensenova.png        SenseNova 标识
 assets/minimax.png          MiniMax Code 标识
-go/                         公共分发、WorkBuddy 与 SenseNova 实现及测试
+assets/aistudio.svg         Google AI Studio 标识
+go/                         公共分发、WorkBuddy / SenseNova / MiniMax Code / AI Studio 实现及测试
 go/internal/opencodezen/    OpenCode Zen 协议、发现、请求加工与测试
+go/third_party/aistudio2api/ 内嵌 Google AI Studio 运行时（MIT）
 go/assets/                  内嵌资源、omc.json 与管理控制台界面
 go/automation/              厂商无关的自动化引擎
 docs/USAGE.md               安装、使用与故障排查

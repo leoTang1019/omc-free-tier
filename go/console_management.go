@@ -53,6 +53,7 @@ func handleConsoleManagement(req pluginapi.ManagementRequest) (pluginapi.Managem
 			consoleSenseNovaProvider(),
 			consoleOpenCodeZenProvider(),
 			consoleMiniMaxCodeProvider(),
+			consoleAIStudioProvider(),
 		},
 	}), nil
 }
@@ -311,4 +312,73 @@ func sortConsoleModels(models []consoleModelEntry) {
 	sort.Slice(models, func(i, j int) bool {
 		return strings.ToLower(models[i].ID) < strings.ToLower(models[j].ID)
 	})
+}
+
+func consoleAIStudioProvider() consoleProviderModels {
+	byID := make(map[string]consoleModelEntry)
+	addInfo := func(info pluginapi.ModelInfo) {
+		id := aiStudioModelBaseID(info.ID)
+		if id == "" {
+			return
+		}
+		efforts := []string(nil)
+		if info.Thinking != nil {
+			efforts = append(efforts, info.Thinking.Levels...)
+		}
+		byID[id] = consoleModelEntry{
+			ID:             id,
+			Name:           firstNonEmpty(info.DisplayName, info.Name, id),
+			ContextLength:  info.ContextLength,
+			SupportsImages: containsFold(info.SupportedInputModalities, "image"),
+			Reasoning:      info.Thinking != nil || len(efforts) > 0,
+			Efforts:        efforts,
+		}
+	}
+	if catalog, err := aiStudioStaticCatalog(); err == nil {
+		for _, info := range catalog.Models {
+			addInfo(info)
+		}
+	}
+	for _, info := range aiStudioObservedCatalog() {
+		addInfo(info)
+	}
+	for _, raw := range getAIStudioConfig().ExcludeModels {
+		id := strings.ToLower(strings.TrimSpace(raw))
+		if id == "" {
+			continue
+		}
+		if _, ok := byID[id]; !ok {
+			byID[id] = consoleModelEntry{ID: id, Name: id}
+		}
+	}
+	for _, raw := range getConfig().DisabledModels {
+		provider, model, ok := strings.Cut(raw, ":")
+		if !ok || provider != aiStudioProvider || model == "" {
+			continue
+		}
+		if _, exists := byID[model]; !exists {
+			byID[model] = consoleModelEntry{ID: model, Name: model}
+		}
+	}
+
+	models := make([]consoleModelEntry, 0, len(byID))
+	for id, entry := range byID {
+		disabledBy := make([]string, 0, 2)
+		if aiStudioModelExcluded(id) {
+			disabledBy = append(disabledBy, "exclude_models")
+		}
+		if modelConfigDisabled(aiStudioProvider, id) {
+			disabledBy = append(disabledBy, "disabled_models")
+		}
+		entry.Disabled = len(disabledBy) > 0
+		entry.DisabledBy = disabledBy
+		models = append(models, entry)
+	}
+	sortConsoleModels(models)
+	return consoleProviderModels{
+		ID:      aiStudioProvider,
+		Name:    aiStudioDisplayName,
+		Enabled: providerEnabled(aiStudioProvider),
+		Models:  models,
+	}
 }

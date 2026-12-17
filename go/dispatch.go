@@ -13,7 +13,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-var pluginVersion = "0.9.0"
+var pluginVersion = "0.11.0"
 
 type rpcAuthStart struct {
 	pluginapi.AuthLoginStartRequest
@@ -68,6 +68,7 @@ func authEntries() []pluginapi.AuthProviderEntry {
 		{Identifier: opencodezen.Provider(), Name: "OpenCode Zen Free", Logo: resourceAssetURL(zenMark)},
 		{Identifier: miniMaxCodeProvider, Name: miniMaxCodeDisplayName, Logo: resourceAssetURL(minimaxMark)},
 		{Identifier: miniMaxCodeGlobalEntry, Name: miniMaxCodeGlobalDisplayName, Logo: resourceAssetURL(minimaxMark)},
+		{Identifier: aiStudioProvider, Name: aiStudioDisplayName, Logo: resourceAssetURL(aiStudioMark)},
 	}
 }
 
@@ -83,6 +84,14 @@ func senseNovaConfigFieldDefault() map[string]any {
 	return map[string]any{
 		"max_concurrency": 1,
 		"base_url":        defaultSenseNovaBaseURL,
+		"exclude_models":  []string{},
+	}
+}
+
+func modelScopeConfigFieldDefault() map[string]any {
+	return map[string]any{
+		"max_concurrency": 1,
+		"base_url":        defaultModelScopeBaseURL,
 		"exclude_models":  []string{},
 	}
 }
@@ -117,12 +126,14 @@ func registration() any {
 				{Name: "exclude_models", Type: pluginapi.ConfigFieldTypeArray, Default: []string{}, Description: "WorkBuddy model ids this plugin never advertises, even if the account's product config lists them."},
 				{Name: "sanitize_fingerprints", Type: pluginapi.ConfigFieldTypeBoolean, Default: true, Description: "Rewrite known Claude Code/Codex template fingerprints before sending to WorkBuddy to avoid 11128 channel refusals."},
 				{Name: "provider_model_prefix", Type: pluginapi.ConfigFieldTypeBoolean, Default: true, Description: "Prepend the provider instance to every advertised model id and display name (for example workbuddy-ai/glm-5.3 and WorkBuddy AI · GLM-5.3) so the same model stays distinguishable and selectable across providers in Codex. Set false to keep unprefixed ids and names."},
-				{Name: "disabled_providers", Type: pluginapi.ConfigFieldTypeArray, Default: []string{}, Description: "Provider instances disabled at routing time: workbuddy, workbuddy-ai, sensenova, opencode-zen-free, minimax-code. Disabled providers publish no models and reject execution while their credentials and settings are kept."},
+				{Name: "disabled_providers", Type: pluginapi.ConfigFieldTypeArray, Default: []string{}, Description: "Provider instances disabled at routing time: workbuddy, workbuddy-ai, sensenova, modelscope, opencode-zen-free, minimax-code, aistudio2api. Disabled providers publish no models and reject execution while their credentials and settings are kept."},
 				{Name: "disabled_models", Type: pluginapi.ConfigFieldTypeArray, Default: []string{}, Description: "Provider-scoped model ids disabled at routing time, written as provider:model (for example sensenova:glm-5.3). Merged with each provider's exclude_models list."},
 				{Name: "automation", Type: pluginapi.ConfigFieldTypeObject, Default: automationConfigFieldDefault(), Description: "WorkBuddy server-side free-service automation. When enabled, each credential runs scheduled check-in, task-center acceptance/claiming, and growth-center jobs without a desktop client. Schedules use automation.timezone (default Asia/Shanghai); state is stored under the CPA auth directory unless automation.state_dir is set."},
 				{Name: "opencode_zen", Type: pluginapi.ConfigFieldTypeObject, Default: openCodeZenConfigFieldDefault(), Description: "OpenCode Zen free tier settings: max_concurrency (default 2), opencode_version (default 2.2.5), exclude_models."},
 				{Name: "sensenova", Type: pluginapi.ConfigFieldTypeObject, Default: senseNovaConfigFieldDefault(), Description: "SenseNova public-beta free API settings: max_concurrency (default 1), base_url (default https://token.sensenova.cn/v1), exclude_models. Accounts are API-key auth files with type sensenova."},
+				{Name: "modelscope", Type: pluginapi.ConfigFieldTypeObject, Default: modelScopeConfigFieldDefault(), Description: "ModelScope API-Inference settings: max_concurrency (default 1), base_url (default https://api-inference.modelscope.cn/v1), exclude_models. Accounts are API-key auth files with type modelscope."},
 				{Name: "minimax_code", Type: pluginapi.ConfigFieldTypeObject, Default: miniMaxCodeConfigFieldDefault(), Description: "MiniMax Code OAuth settings: max_concurrency (default 2), region for legacy logins (cn or global), optional base_url override, exclude_models. Use the MiniMax Code / MiniMax Code Global OAuth cards for device-code sign-in."},
+				{Name: "aistudio2api", Type: pluginapi.ConfigFieldTypeObject, Default: aiStudio2APIConfigFieldDefault(), Description: "Google AI Studio settings: data_dir (default ~/.aistudio2api), proxy, warm_workers, max_active_workers, per_account_concurrency, enable_assistant_models (default false; high-risk -build models), max_regenerations, search_model_aliases, hide_models, exclude_models. Sign in with the Google AI Studio OAuth card or import an AI Studio credential JSON."},
 			},
 		},
 		"capabilities": map[string]any{
@@ -151,8 +162,12 @@ func dispatchProviderKind(provider string, storage []byte) string {
 		return opencodezen.Provider()
 	case senseNovaProvider:
 		return senseNovaProvider
+	case modelScopeProvider:
+		return modelScopeProvider
 	case miniMaxCodeProvider, miniMaxCodeGlobalEntry, "minimax", "mcode", "minimax-code-intl":
 		return miniMaxCodeProvider
+	case aiStudioProvider, "aistudio", "google-aistudio":
+		return aiStudioProvider
 	}
 	if len(storage) > 0 {
 		var probe struct {
@@ -172,8 +187,12 @@ func dispatchProviderKind(provider string, storage []byte) string {
 				return opencodezen.Provider()
 			case senseNovaProvider:
 				return senseNovaProvider
+			case modelScopeProvider:
+				return modelScopeProvider
 			case miniMaxCodeProvider, miniMaxCodeGlobalEntry, "mcode":
 				return miniMaxCodeProvider
+			case aiStudioProvider, "aistudio", "google-aistudio":
+				return aiStudioProvider
 			case credentialProvider:
 				if probe.Site != "" {
 					return credentialProvider
@@ -213,8 +232,12 @@ func dispatchParseKind(provider string, raw []byte) string {
 			return opencodezen.Provider()
 		case senseNovaProvider:
 			return senseNovaProvider
+		case modelScopeProvider:
+			return modelScopeProvider
 		case miniMaxCodeProvider, miniMaxCodeGlobalEntry, "mcode":
 			return miniMaxCodeProvider
+		case aiStudioProvider, "aistudio", "google-aistudio":
+			return aiStudioProvider
 		case credentialProvider, siteWorkBuddyAI:
 			return credentialProvider
 		case pluginStoreID:
@@ -250,22 +273,28 @@ func handleMethod(method string, raw []byte) (any, error) {
 			return nil, pluginabi.NewError("invalid_config", err.Error(), 400)
 		}
 		return registration(), nil
-	case "plugin.quiesce", "plugin.shutdown":
+	case "plugin.quiesce":
 		stopAutomationEngine()
+		stopAIStudioBridge("plugin.quiesce")
+		return map[string]any{}, nil
+	case "plugin.shutdown":
+		stopAutomationEngine()
+		stopAIStudioBridge("plugin.shutdown")
 		return map[string]any{}, nil
 	case "auth.identifier":
 		// entries is schema 10; identifiers alone keep older hosts working.
 		return map[string]any{
 			"identifier":           siteWorkBuddy,
-			"identifiers":          []string{siteWorkBuddy, siteWorkBuddyAI, opencodezen.Provider(), miniMaxCodeProvider, miniMaxCodeGlobalEntry},
-			"credential_providers": []string{credentialProvider, senseNovaProvider, opencodezen.Provider(), miniMaxCodeProvider},
+			"identifiers":          []string{siteWorkBuddy, siteWorkBuddyAI, opencodezen.Provider(), miniMaxCodeProvider, miniMaxCodeGlobalEntry, aiStudioProvider},
+			"credential_providers": []string{credentialProvider, senseNovaProvider, modelScopeProvider, opencodezen.Provider(), miniMaxCodeProvider, aiStudioProvider, "aistudio", "google-aistudio"},
 			"entries":              authEntries(),
 		}, nil
 	case "executor.identifier", "quota.identifier":
-		// The plugin owns four credential providers: WorkBuddy, OpenCode Zen,
-		// SenseNova and MiniMax Code. The primary executor/quota identifier names SenseNova, which
-		// has no OAuth login card; the host also creates adapters for every OAuth
-		// identifier published above, so all providers share this plugin handler.
+		// The plugin owns five credential providers: WorkBuddy, OpenCode Zen,
+		// SenseNova, MiniMax Code and Google AI Studio. The primary executor/quota
+		// identifier names SenseNova, which has no OAuth login card; the host also
+		// creates adapters for every OAuth identifier published above, so all
+		// providers share this plugin handler.
 		return map[string]string{"identifier": senseNovaProvider}, nil
 	case "auth.parse":
 		var r pluginapi.AuthParseRequest
@@ -278,9 +307,24 @@ func handleMethod(method string, raw []byte) (any, error) {
 			return opencodezen.ParseAuth(r), nil
 		case senseNovaProvider:
 			return parseSenseNovaAuth(r), nil
+		case modelScopeProvider:
+			return parseModelScopeAuth(r), nil
 		case miniMaxCodeProvider:
 			return parseMiniMaxCodeAuth(r), nil
+		case aiStudioProvider:
+			v, err := parseAIStudioAuth(r)
+			if err != nil {
+				return nil, err
+			}
+			return v, nil
 		default:
+			if aiStudioLegacyAuthFileName(r.FileName) || aiStudioLegacyAuthFileName(r.Path) {
+				v, err := parseAIStudioAuth(r)
+				if err != nil {
+					return nil, err
+				}
+				return v, nil
+			}
 			return parseAuth(r), nil
 		}
 	case "auth.login.start":
@@ -299,10 +343,20 @@ func handleMethod(method string, raw []byte) (any, error) {
 		if dispatchProviderKind(r.Provider, nil) == senseNovaProvider {
 			return nil, pluginabi.NewError("auth_error", senseNovaAuthTokenError().Error(), http.StatusBadRequest)
 		}
+		if dispatchProviderKind(r.Provider, nil) == modelScopeProvider {
+			return nil, pluginabi.NewError("auth_error", modelScopeAuthTokenError().Error(), http.StatusBadRequest)
+		}
 		if dispatchProviderKind(r.Provider, nil) == miniMaxCodeProvider {
 			v, err := miniMaxCodeStartLogin(r.AuthLoginStartRequest, cpaSender{callbackID: r.CallbackID})
 			if err != nil {
 				return nil, pluginabi.NewError("auth_error", err.Error(), 502)
+			}
+			return v, nil
+		}
+		if dispatchProviderKind(r.Provider, nil) == aiStudioProvider {
+			v, err := startAIStudioLogin(r.AuthLoginStartRequest)
+			if err != nil {
+				return nil, err
 			}
 			return v, nil
 		}
@@ -328,6 +382,13 @@ func handleMethod(method string, raw []byte) (any, error) {
 			v, err := miniMaxCodePollLogin(r.AuthLoginPollRequest, cpaSender{callbackID: r.CallbackID})
 			if err != nil {
 				return nil, pluginabi.NewError("auth_error", err.Error(), http.StatusBadRequest)
+			}
+			return v, nil
+		}
+		if dispatchProviderKind(r.Provider, nil) == aiStudioProvider || isPendingAIStudioLoginState(r.State) {
+			v, err := pollAIStudioLogin(r.AuthLoginPollRequest)
+			if err != nil {
+				return nil, err
 			}
 			return v, nil
 		}
@@ -363,8 +424,28 @@ func handleMethod(method string, raw []byte) (any, error) {
 				return nil, pluginabi.NewError("refresh_error", err.Error(), http.StatusServiceUnavailable)
 			}
 			return v, nil
+		case modelScopeProvider:
+			v, err := refreshModelScopeAuth(r.AuthRefreshRequest)
+			if err != nil {
+				var detail *pluginabi.Error
+				if errors.As(err, &detail) {
+					return nil, detail
+				}
+				return nil, pluginabi.NewError("refresh_error", err.Error(), http.StatusServiceUnavailable)
+			}
+			return v, nil
 		case miniMaxCodeProvider:
 			v, err := refreshMiniMaxCodeAuth(r.AuthRefreshRequest, cpaSender{callbackID: r.CallbackID})
+			if err != nil {
+				var detail *pluginabi.Error
+				if errors.As(err, &detail) {
+					return nil, detail
+				}
+				return nil, pluginabi.NewError("refresh_error", err.Error(), http.StatusServiceUnavailable)
+			}
+			return v, nil
+		case aiStudioProvider:
+			v, err := refreshAIStudioAuth(r.AuthRefreshRequest)
 			if err != nil {
 				var detail *pluginabi.Error
 				if errors.As(err, &detail) {
@@ -390,6 +471,7 @@ func handleMethod(method string, raw []byte) (any, error) {
 				{"method": "GET", "path": "/plugins/" + pluginStoreID + "/automation", "description": "Automation scheduler status, schedules, and last run results."},
 				{"method": "POST", "path": "/plugins/" + pluginStoreID + "/automation/run", "description": "Run a provider/job/account automation manually."},
 				{"method": "POST", "path": "/plugins/" + pluginStoreID + "/sensenova/accounts", "description": "Save a SenseNova API key as a private auth file without echoing the key."},
+				{"method": "POST", "path": "/plugins/" + pluginStoreID + "/modelscope/accounts", "description": "Save a ModelScope access token as a private auth file without echoing the token."},
 				{"method": "GET", "path": "/plugins/" + pluginStoreID + "/models", "description": "Known models and provider/model enablement state for the management console."},
 			},
 			"resources": []map[string]any{
@@ -398,8 +480,11 @@ func handleMethod(method string, raw []byte) (any, error) {
 				{"path": "/" + aiLogo, "menu": "", "description": "CodeBuddy mark for the WorkBuddy AI sign-in entry."},
 				{"path": "/" + zenMark, "menu": "", "description": "OpenCode Zen mark for the keyless sign-in entry."},
 				{"path": "/" + senseNovaMark, "menu": "", "description": "SenseNova provider mark."},
+				{"path": "/" + modelScopeMark, "menu": "", "description": "ModelScope provider mark."},
 				{"path": "/" + minimaxMark, "menu": "", "description": "MiniMax Code mark for the OAuth sign-in entries."},
+				{"path": "/" + aiStudioMark, "menu": "", "description": "Google AI Studio mark for its OAuth sign-in entry."},
 				{"path": "/omc.json", "menu": "", "description": "Public, optional OMC plugin declaration."},
+				{"path": "/" + aiStudioLoginResourceName, "menu": "", "description": "Static instructions page for Google AI Studio sign-in."},
 				{"path": "/automation", "menu": "OMC Free Tier 控制台", "description": "多厂商账号、模型、供应商与 WorkBuddy 自动化管理页。"},
 				{"path": "/automation.css", "menu": "", "description": "Management console stylesheet."},
 				{"path": "/automation.js", "menu": "", "description": "Management console script."},
@@ -418,6 +503,9 @@ func handleMethod(method string, raw []byte) (any, error) {
 		}
 		if isSenseNovaManagementPath(r.Path) {
 			return handleSenseNovaAccountManagement(r.ManagementRequest)
+		}
+		if isModelScopeManagementPath(r.Path) {
+			return handleModelScopeAccountManagement(r.ManagementRequest)
 		}
 		return handleManagementResource(r.ManagementRequest)
 	case "model.static":
@@ -438,8 +526,12 @@ func handleMethod(method string, raw []byte) (any, error) {
 			v, err = openCodeZenModelsForAuth(r.AuthModelRequest, sender)
 		case senseNovaProvider:
 			v, err = senseNovaModelsForAuth(r.AuthModelRequest, sender)
+		case modelScopeProvider:
+			v, err = modelScopeModelsForAuth(r.AuthModelRequest, sender)
 		case miniMaxCodeProvider:
 			v, err = miniMaxCodeModelsForAuth(r.AuthModelRequest, sender)
+		case aiStudioProvider:
+			v, err = aiStudioModelsForAuth(r.AuthModelRequest, sender)
 		default:
 			v, err = modelsForAuth(r.AuthModelRequest, sender)
 		}
@@ -464,8 +556,12 @@ func handleMethod(method string, raw []byte) (any, error) {
 			return opencodezen.FetchQuota(r.QuotaFetchRequest)
 		case senseNovaProvider:
 			return senseNovaQuotaFetch(r.QuotaFetchRequest)
+		case modelScopeProvider:
+			return modelScopeQuotaFetch(r.QuotaFetchRequest)
 		case miniMaxCodeProvider:
 			return miniMaxCodeQuotaFetch(r.QuotaFetchRequest, cpaSender{callbackID: r.CallbackID})
+		case aiStudioProvider:
+			return fetchAIStudioQuota(r.QuotaFetchRequest)
 		default:
 			return quotaFetch(r.QuotaFetchRequest, cpaSender{callbackID: r.CallbackID})
 		}
@@ -479,8 +575,12 @@ func handleMethod(method string, raw []byte) (any, error) {
 			return opencodezen.ResetQuota()
 		case senseNovaProvider:
 			return pluginapi.QuotaResetResponse{}, pluginabi.NewError("not_supported", "SenseNova has no quota reset endpoint; manage points in the SenseNova console", http.StatusNotImplemented)
+		case modelScopeProvider:
+			return pluginapi.QuotaResetResponse{}, pluginabi.NewError("not_supported", "ModelScope has no quota reset endpoint; manage Magicube points in the ModelScope console", http.StatusNotImplemented)
 		case miniMaxCodeProvider:
 			return pluginapi.QuotaResetResponse{}, pluginabi.NewError("not_supported", "MiniMax Code has no quota reset endpoint; manage the M Plan in the MiniMax console", http.StatusNotImplemented)
+		case aiStudioProvider:
+			return resetAIStudioQuota(r.QuotaResetRequest)
 		default:
 			return quotaReset(), nil
 		}
@@ -498,8 +598,12 @@ func handleMethod(method string, raw []byte) (any, error) {
 			return opencodezen.Execute(r.ExecutorRequest, sender)
 		case senseNovaProvider:
 			return executeSenseNova(r.ExecutorRequest, sender)
+		case modelScopeProvider:
+			return executeModelScope(r.ExecutorRequest, sender)
 		case miniMaxCodeProvider:
 			return executeMiniMaxCode(r.ExecutorRequest, sender)
+		case aiStudioProvider:
+			return executeAIStudio(r.ExecutorRequest, r.CallbackID)
 		default:
 			return execute(r.ExecutorRequest, sender)
 		}
@@ -517,8 +621,12 @@ func handleMethod(method string, raw []byte) (any, error) {
 			return opencodezen.ExecuteStream(r.ExecutorRequest, r.CallbackID, r.StreamID, sender)
 		case senseNovaProvider:
 			return executeSenseNovaStream(r.ExecutorRequest, r.CallbackID, r.StreamID, sender)
+		case modelScopeProvider:
+			return executeModelScopeStream(r.ExecutorRequest, r.CallbackID, r.StreamID, sender)
 		case miniMaxCodeProvider:
 			return executeMiniMaxCodeStream(r.ExecutorRequest, r.CallbackID, r.StreamID, sender)
+		case aiStudioProvider:
+			return executeAIStudioStream(r.ExecutorRequest, r.CallbackID, r.StreamID)
 		default:
 			return executeStream(r.ExecutorRequest, r.CallbackID, r.StreamID, sender)
 		}
@@ -532,8 +640,12 @@ func handleMethod(method string, raw []byte) (any, error) {
 			return opencodezen.CountTokens()
 		case senseNovaProvider:
 			return countSenseNovaTokens()
+		case modelScopeProvider:
+			return countModelScopeTokens()
 		case miniMaxCodeProvider:
 			return countMiniMaxCodeTokens()
+		case aiStudioProvider:
+			return countAIStudioTokens(r.ExecutorRequest, r.CallbackID)
 		default:
 			return countTokens()
 		}
@@ -550,7 +662,9 @@ func combinedStaticModels() pluginapi.ModelResponse {
 			{Provider: credentialProvider, Models: staticModels().Models},
 			{Provider: opencodezen.Provider(), Models: openCodeZenStaticModels().Models},
 			{Provider: senseNovaProvider, Models: senseNovaStaticModels().Models},
+			{Provider: modelScopeProvider, Models: modelScopeStaticModels().Models},
 			{Provider: miniMaxCodeProvider, Models: miniMaxCodeStaticModels().Models},
+			{Provider: aiStudioProvider, Models: aiStudioStaticModels().Models},
 		},
 	}
 }

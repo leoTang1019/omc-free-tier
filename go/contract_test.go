@@ -31,7 +31,7 @@ func TestRegistrationContract(t *testing.T) {
 	if meta.Logo != publicAssetBaseURL+pluginLogo {
 		t.Fatalf("logo = %q", meta.Logo)
 	}
-	if len(meta.ConfigFields) != 17 {
+	if len(meta.ConfigFields) != 19 {
 		t.Fatalf("config fields = %+v", meta.ConfigFields)
 	}
 	for _, field := range meta.ConfigFields {
@@ -46,7 +46,9 @@ func TestRegistrationContract(t *testing.T) {
 	var automationField *pluginapi.ConfigField
 	var zenField *pluginapi.ConfigField
 	var senseNovaField *pluginapi.ConfigField
+	var modelScopeField *pluginapi.ConfigField
 	var miniMaxCodeField *pluginapi.ConfigField
+	var aiStudioField *pluginapi.ConfigField
 	for i := range meta.ConfigFields {
 		if meta.ConfigFields[i].Name == "exclude_models" {
 			exclude = &meta.ConfigFields[i]
@@ -69,8 +71,14 @@ func TestRegistrationContract(t *testing.T) {
 		if meta.ConfigFields[i].Name == "sensenova" {
 			senseNovaField = &meta.ConfigFields[i]
 		}
+		if meta.ConfigFields[i].Name == "modelscope" {
+			modelScopeField = &meta.ConfigFields[i]
+		}
 		if meta.ConfigFields[i].Name == "minimax_code" {
 			miniMaxCodeField = &meta.ConfigFields[i]
+		}
+		if meta.ConfigFields[i].Name == "aistudio2api" {
+			aiStudioField = &meta.ConfigFields[i]
 		}
 	}
 	if exclude == nil || exclude.Type != pluginapi.ConfigFieldTypeArray {
@@ -94,8 +102,14 @@ func TestRegistrationContract(t *testing.T) {
 	if senseNovaField == nil || senseNovaField.Type != pluginapi.ConfigFieldTypeObject {
 		t.Fatalf("sensenova field = %+v", senseNovaField)
 	}
+	if modelScopeField == nil || modelScopeField.Type != pluginapi.ConfigFieldTypeObject {
+		t.Fatalf("modelscope field = %+v", modelScopeField)
+	}
 	if miniMaxCodeField == nil || miniMaxCodeField.Type != pluginapi.ConfigFieldTypeObject {
 		t.Fatalf("minimax_code field = %+v", miniMaxCodeField)
+	}
+	if aiStudioField == nil || aiStudioField.Type != pluginapi.ConfigFieldTypeObject {
+		t.Fatalf("aistudio2api field = %+v", aiStudioField)
 	}
 	caps := reg["capabilities"].(map[string]any)
 	if caps["executor_input_formats"].([]string)[0] != "openai" || caps["executor_output_formats"].([]string)[0] != "openai" {
@@ -116,25 +130,25 @@ func TestAuthIdentifierPublishesOAuthEntries(t *testing.T) {
 		t.Fatalf("identifier = %v", got)
 	}
 	providers := got["credential_providers"].([]string)
-	if !reflect.DeepEqual(providers, []string{credentialProvider, senseNovaProvider, "opencode-zen-free", miniMaxCodeProvider}) {
+	if !reflect.DeepEqual(providers, []string{credentialProvider, senseNovaProvider, modelScopeProvider, "opencode-zen-free", miniMaxCodeProvider, aiStudioProvider, "aistudio", "google-aistudio"}) {
 		t.Fatalf("credential_providers = %v", providers)
 	}
 	ids := got["identifiers"].([]string)
-	if !reflect.DeepEqual(ids, []string{siteWorkBuddy, siteWorkBuddyAI, "opencode-zen-free", miniMaxCodeProvider, miniMaxCodeGlobalEntry}) {
+	if !reflect.DeepEqual(ids, []string{siteWorkBuddy, siteWorkBuddyAI, "opencode-zen-free", miniMaxCodeProvider, miniMaxCodeGlobalEntry, aiStudioProvider}) {
 		t.Fatalf("identifiers = %v", ids)
 	}
 	entries := got["entries"].([]pluginapi.AuthProviderEntry)
-	if len(entries) != 5 {
+	if len(entries) != 6 {
 		t.Fatalf("entries = %v", entries)
 	}
-	if entries[0].Identifier != siteWorkBuddy || entries[0].Name != "WorkBuddy" || entries[1].Name != "WorkBuddy AI" || entries[2].Name != "OpenCode Zen Free" || entries[3].Name != "MiniMax Code" || entries[4].Name != "MiniMax Code Global" {
+	if entries[0].Identifier != siteWorkBuddy || entries[0].Name != "WorkBuddy" || entries[1].Name != "WorkBuddy AI" || entries[2].Name != "OpenCode Zen Free" || entries[3].Name != "MiniMax Code" || entries[4].Name != "MiniMax Code Global" || entries[5].Identifier != aiStudioProvider || entries[5].Name != aiStudioDisplayName {
 		t.Fatalf("entries = %+v", entries)
 	}
-	if entries[0].Logo == entries[1].Logo || entries[0].Logo == entries[2].Logo || entries[1].Logo == entries[2].Logo {
+	if entries[0].Logo == entries[1].Logo || entries[0].Logo == entries[2].Logo || entries[1].Logo == entries[2].Logo || entries[5].Logo == entries[0].Logo || entries[5].Logo == entries[1].Logo || entries[5].Logo == entries[2].Logo || entries[5].Logo == entries[3].Logo {
 		t.Fatal("OAuth entries share one logo")
 	}
-	if entries[0].Logo != publicAssetBaseURL+"workbuddy.svg" || entries[1].Logo != publicAssetBaseURL+"codebuddy-color.svg" || entries[2].Logo != publicAssetBaseURL+"zen.png" || entries[3].Logo != publicAssetBaseURL+"minimax.png" || entries[4].Logo != publicAssetBaseURL+"minimax.png" {
-		t.Fatalf("logos = %q %q %q", entries[0].Logo, entries[1].Logo, entries[2].Logo)
+	if entries[0].Logo != publicAssetBaseURL+"workbuddy.svg" || entries[1].Logo != publicAssetBaseURL+"codebuddy-color.svg" || entries[2].Logo != publicAssetBaseURL+"zen.png" || entries[3].Logo != publicAssetBaseURL+"minimax.png" || entries[4].Logo != publicAssetBaseURL+"minimax.png" || entries[5].Logo != publicAssetBaseURL+"aistudio.svg" {
+		t.Fatalf("logos = %q %q %q %q", entries[0].Logo, entries[1].Logo, entries[2].Logo, entries[5].Logo)
 	}
 	for _, method := range []string{"executor.identifier", "quota.identifier"} {
 		out, err := handleMethod(method, nil)

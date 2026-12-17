@@ -8,4 +8,5 @@ func init() {
 		AuthDir: knownAuthDir,
 		StoreID: pluginStoreID,
 	})
+	opencodezen.EnableDirectTransport()
 }

@@ -4,6 +4,7 @@
   var MGMT = "/v0/management/plugins/omc-free-tier/automation";
   var MODELS_PATH = "/v0/management/plugins/omc-free-tier/models";
   var SENSENOVA_ACCOUNTS_PATH = "/v0/management/plugins/omc-free-tier/sensenova/accounts";
+  var MODELSCOPE_ACCOUNTS_PATH = "/v0/management/plugins/omc-free-tier/modelscope/accounts";
   var CREDENTIALS_PATH = "/v8/management/credentials";
   var CREDENTIAL_STATUS_PATH = "/v8/management/credentials/status";
   var CREDENTIAL_REFRESH_PATH = "/v8/management/credentials/refresh";
@@ -48,6 +49,16 @@
       multi: true,
       description: "使用 SenseNova API Key，支持配置多个 Key；每个不同 Key 保存为独立凭证。"
     },
+    "modelscope": {
+      id: "modelscope",
+      name: "ModelScope",
+      region: "API-Inference",
+      logo: "modelscope.svg",
+      auth: "api_key",
+      authLabel: "Access Token",
+      multi: true,
+      description: "使用 ModelScope 访问令牌调用 API-Inference；每个不同令牌保存为独立凭证。"
+    },
     "opencode-zen-free": {
       id: "opencode-zen-free",
       name: "OpenCode Zen Free",
@@ -67,9 +78,19 @@
       authLabel: "设备码 OAuth",
       multi: true,
       description: "MiniMax Code 设备码 OAuth 授权，支持中国版与国际版账号；可添加多个账号。"
+    },
+    "aistudio2api": {
+      id: "aistudio2api",
+      name: "Google AI Studio",
+      region: "本机浏览器 OAuth",
+      logo: "aistudio.svg",
+      auth: "oauth",
+      authLabel: "浏览器 OAuth",
+      multi: true,
+      description: "通过本机独立浏览器窗口登录 Google AI Studio，支持多个账号；-build 代码助手模型默认停用。"
     }
   };
-  var PROVIDER_ORDER = ["workbuddy", "workbuddy-ai", "sensenova", "opencode-zen-free", "minimax-code"];
+  var PROVIDER_ORDER = ["workbuddy", "workbuddy-ai", "sensenova", "modelscope", "opencode-zen-free", "minimax-code", "aistudio2api"];
   var TAB_NAMES = { overview: 1, accounts: 1, models: 1, settings: 1, automation: 1 };
 
   var JOB_META = {
@@ -435,8 +456,10 @@
   function providerExcludeKey(providerId) {
     if (providerId === "workbuddy" || providerId === "workbuddy-ai") return "workbuddy";
     if (providerId === "sensenova") return "sensenova";
+    if (providerId === "modelscope") return "modelscope";
     if (providerId === "opencode-zen-free") return "opencode_zen";
     if (providerId === "minimax-code") return "minimax_code";
+    if (providerId === "aistudio2api" || providerId === "aistudio" || providerId === "google-aistudio") return "aistudio2api";
     return providerId;
   }
 
@@ -446,8 +469,10 @@
     var list = [];
     if (key === "workbuddy") list = cfg.exclude_models || [];
     else if (key === "sensenova") list = (cfg.sensenova && cfg.sensenova.exclude_models) || [];
+    else if (key === "modelscope") list = (cfg.modelscope && cfg.modelscope.exclude_models) || [];
     else if (key === "opencode_zen") list = (cfg.opencode_zen && cfg.opencode_zen.exclude_models) || [];
     else if (key === "minimax_code") list = (cfg.minimax_code && cfg.minimax_code.exclude_models) || [];
+    else if (key === "aistudio2api") list = (cfg.aistudio2api && cfg.aistudio2api.exclude_models) || [];
     return Array.isArray(list) ? list.map(lower).filter(Boolean) : [];
   }
 
@@ -537,8 +562,10 @@
   function initSettingsDraft() {
     var cfg = state.cfg || {};
     var sv = cfg.sensenova || {};
+    var ms = cfg.modelscope || {};
     var oz = cfg.opencode_zen || {};
     var mm = cfg.minimax_code || {};
+    var ai = cfg.aistudio2api || {};
     state.settingsDraft = {
       provider_model_prefix: cfg.provider_model_prefix !== false,
       workbuddy: {
@@ -551,6 +578,10 @@
         max_concurrency: sv.max_concurrency !== undefined && sv.max_concurrency !== null ? sv.max_concurrency : 1,
         base_url: sv.base_url || "https://token.sensenova.cn/v1"
       },
+      modelscope: {
+        max_concurrency: ms.max_concurrency !== undefined && ms.max_concurrency !== null ? ms.max_concurrency : 1,
+        base_url: ms.base_url || "https://api-inference.modelscope.cn/v1"
+      },
       opencode_zen: {
         max_concurrency: oz.max_concurrency !== undefined && oz.max_concurrency !== null ? oz.max_concurrency : 2,
         opencode_version: oz.opencode_version || "2.2.5"
@@ -559,6 +590,13 @@
         max_concurrency: mm.max_concurrency !== undefined && mm.max_concurrency !== null ? mm.max_concurrency : 2,
         region: mm.region === "global" ? "global" : "cn",
         base_url: mm.base_url || ""
+      },
+      aistudio2api: {
+        data_dir: ai.data_dir || "",
+        proxy: ai.proxy || "",
+        per_account_concurrency: ai.per_account_concurrency !== undefined && ai.per_account_concurrency !== null ? ai.per_account_concurrency : 2,
+        max_active_workers: ai.max_active_workers !== undefined && ai.max_active_workers !== null ? ai.max_active_workers : 5,
+        enable_assistant_models: !!ai.enable_assistant_models
       }
     };
     state.settingsDirty = false;
@@ -571,8 +609,10 @@
       exclude: {
         workbuddy: getExcludeList(cfg, "workbuddy"),
         sensenova: getExcludeList(cfg, "sensenova"),
+        modelscope: getExcludeList(cfg, "modelscope"),
         opencode_zen: getExcludeList(cfg, "opencode-zen-free"),
-        minimax_code: getExcludeList(cfg, "minimax-code")
+        minimax_code: getExcludeList(cfg, "minimax-code"),
+        aistudio2api: getExcludeList(cfg, "aistudio2api")
       }
     };
     state.modelDirty = false;
@@ -596,6 +636,7 @@
     if (provider === "sensenova") return "sensenova";
     if (provider === "opencode-zen-free") return "opencode-zen-free";
     if (provider === "minimax-code" || provider === "minimax-code-global" || provider === "minimax" || provider === "mcode") return "minimax-code";
+    if (provider === "aistudio2api" || provider === "aistudio" || provider === "google-aistudio") return "aistudio2api";
     return "";
   }
 
@@ -989,7 +1030,7 @@
       return state.accountFilter === "all" || entry.service === state.accountFilter;
     });
     if (hint) {
-      if (state.accountFilter === "all") hint.textContent = "共 " + state.credentials.length + " 个账号；WorkBuddy、SenseNova 与 MiniMax Code 支持多账号/多 Key，OpenCode Zen 为单公共凭证。";
+      if (state.accountFilter === "all") hint.textContent = "共 " + state.credentials.length + " 个账号；WorkBuddy、SenseNova、ModelScope 与 MiniMax Code 支持多账号/多 Key，OpenCode Zen 为单公共凭证。";
       else {
         var meta = providerMeta(state.accountFilter);
         hint.textContent = meta.name + "：" + filtered.length + " 个账号" + (meta.multi ? "（支持继续添加）" : "（单凭证，重复添加会替换）");
@@ -1139,6 +1180,36 @@
       if (keyInput) keyInput.value = "";
       await reloadAfterAccountChange();
       var savedLabel = resp && (resp.label || resp.name) ? (resp.label || resp.name) : "SenseNova 凭证";
+      showBanner("ok", "已保存 " + savedLabel);
+    } catch (err) {
+      setBannerError(err);
+    } finally {
+      state.accountBusy = false;
+      setBusy(false);
+    }
+  }
+
+  async function submitModelScopeToken(event) {
+    if (event) event.preventDefault();
+    if (state.accountBusy) return;
+    var tokenInput = $("modelScopeToken");
+    var apiKey = trim(tokenInput ? tokenInput.value : "");
+    if (!apiKey) {
+      showBanner("err", "请输入 ModelScope Access Token");
+      return;
+    }
+    var payload = { api_key: apiKey };
+    var label = trim($("modelScopeLabel") ? $("modelScopeLabel").value : "");
+    var baseURL = trim($("modelScopeBase") ? $("modelScopeBase").value : "");
+    if (label) payload.label = label;
+    if (baseURL) payload.base_url = baseURL;
+    state.accountBusy = true;
+    setBusy(true);
+    try {
+      var resp = await mgmtFetch(MODELSCOPE_ACCOUNTS_PATH, { method: "POST", body: JSON.stringify(payload) });
+      if (tokenInput) tokenInput.value = "";
+      await reloadAfterAccountChange();
+      var savedLabel = resp && (resp.label || resp.name) ? (resp.label || resp.name) : "ModelScope 凭证";
       showBanner("ok", "已保存 " + savedLabel);
     } catch (err) {
       setBannerError(err);
@@ -1444,8 +1515,10 @@
         disabled_models: state.modelDraft.disabledModels.slice(),
         exclude_models: state.modelDraft.exclude.workbuddy.slice(),
         sensenova: { exclude_models: state.modelDraft.exclude.sensenova.slice() },
+        modelscope: { exclude_models: state.modelDraft.exclude.modelscope.slice() },
         opencode_zen: { exclude_models: state.modelDraft.exclude.opencode_zen.slice() },
-        minimax_code: { exclude_models: state.modelDraft.exclude.minimax_code.slice() }
+        minimax_code: { exclude_models: state.modelDraft.exclude.minimax_code.slice() },
+        aistudio2api: { exclude_models: state.modelDraft.exclude.aistudio2api.slice() }
       };
       showBanner("ok", "模型设置已保存，正在热重载插件…", 0);
       await patchPluginConfig(patch);
@@ -1550,6 +1623,15 @@
       settingsField("API Base URL", settingsTextInput(draft.sensenova.base_url, "https://token.sensenova.cn/v1", function (v) { draft.sensenova.base_url = v; }))
     );
 
+    var msCard = el("article", { class: "settings-card" },
+      el("div", { class: "settings-card-head" },
+        el("img", { src: resourceURL("modelscope.svg"), alt: "" }),
+        el("div", {}, el("strong", { text: "ModelScope" }), el("span", { text: "API-Inference · Access Token 凭证" }))
+      ),
+      settingsField("每凭证最大并发", settingsNumberInput(draft.modelscope.max_concurrency, function (v) { draft.modelscope.max_concurrency = v; })),
+      settingsField("API Base URL", settingsTextInput(draft.modelscope.base_url, "https://api-inference.modelscope.cn/v1", function (v) { draft.modelscope.base_url = v; }))
+    );
+
     var ozCard = el("article", { class: "settings-card" },
       el("div", { class: "settings-card-head" },
         el("img", { src: resourceURL("zen.png"), alt: "" }),
@@ -1576,11 +1658,29 @@
       settingsField("Gateway Base URL（可选）", settingsTextInput(draft.minimax_code.base_url, "默认按站点选择", function (v) { draft.minimax_code.base_url = v; }))
     );
 
+    var aiAssistantSwitch = makeSwitch(draft.aistudio2api.enable_assistant_models, "启用高风险 -build 助手模型", function (checked) {
+      draft.aistudio2api.enable_assistant_models = checked;
+      markSettingsDirty();
+    });
+    var aiCard = el("article", { class: "settings-card" },
+      el("div", { class: "settings-card-head" },
+        el("img", { src: resourceURL("aistudio.svg"), alt: "" }),
+        el("div", {}, el("strong", { text: "Google AI Studio" }), el("span", { text: "本机浏览器 OAuth · 多账号" }))
+      ),
+      settingsField("数据目录（data_dir，默认 ~/.aistudio2api）", settingsTextInput(draft.aistudio2api.data_dir, "~/.aistudio2api", function (v) { draft.aistudio2api.data_dir = v; })),
+      settingsField("默认代理（proxy，可选）", settingsTextInput(draft.aistudio2api.proxy, "http://127.0.0.1:7897", function (v) { draft.aistudio2api.proxy = v; })),
+      settingsField("每账号最大并发", settingsNumberInput(draft.aistudio2api.per_account_concurrency, function (v) { draft.aistudio2api.per_account_concurrency = v; })),
+      settingsField("最大活跃 WAA 工作线程", settingsNumberInput(draft.aistudio2api.max_active_workers, function (v) { draft.aistudio2api.max_active_workers = v; })),
+      settingsField("-build 代码助手模型（高风险，默认关闭）", el("div", { class: "switch-line" }, aiAssistantSwitch, el("span", { text: "开启后公开 -build 模型；Google 可能限制频繁代码操作的账号" })))
+    );
+
     root.appendChild(namingCard);
     root.appendChild(wbCard);
     root.appendChild(snCard);
+    root.appendChild(msCard);
     root.appendChild(ozCard);
     root.appendChild(mmCard);
+    root.appendChild(aiCard);
   }
 
   async function saveSettings() {
@@ -1588,13 +1688,19 @@
     var draft = state.settingsDraft;
     var wbMax = Number(draft.workbuddy.max_concurrency);
     var snMax = Number(draft.sensenova.max_concurrency);
+    var msMax = Number(draft.modelscope.max_concurrency);
     var ozMax = Number(draft.opencode_zen.max_concurrency);
     var mmMax = Number(draft.minimax_code.max_concurrency);
+    var aiPerAccount = Number(draft.aistudio2api.per_account_concurrency);
+    var aiMaxWorkers = Number(draft.aistudio2api.max_active_workers);
     if (!isFinite(wbMax) || wbMax < 1 || wbMax > 100 || Math.floor(wbMax) !== wbMax) {
       showBanner("err", "WorkBuddy 并发数必须是 1–100 的整数"); return;
     }
     if (!isFinite(snMax) || snMax < 1 || snMax > 100 || Math.floor(snMax) !== snMax) {
       showBanner("err", "SenseNova 并发数必须是 1–100 的整数"); return;
+    }
+    if (!isFinite(msMax) || msMax < 1 || msMax > 100 || Math.floor(msMax) !== msMax) {
+      showBanner("err", "ModelScope 并发数必须是 1–100 的整数"); return;
     }
     if (!isFinite(ozMax) || ozMax < 1 || ozMax > 100 || Math.floor(ozMax) !== ozMax) {
       showBanner("err", "OpenCode Zen 并发数必须是 1–100 的整数"); return;
@@ -1602,14 +1708,25 @@
     if (!isFinite(mmMax) || mmMax < 1 || mmMax > 100 || Math.floor(mmMax) !== mmMax) {
       showBanner("err", "MiniMax Code 并发数必须是 1–100 的整数"); return;
     }
+    if (!isFinite(aiPerAccount) || aiPerAccount < 1 || aiPerAccount > 100 || Math.floor(aiPerAccount) !== aiPerAccount) {
+      showBanner("err", "Google AI Studio 每账号并发数必须是 1–100 的整数"); return;
+    }
+    if (!isFinite(aiMaxWorkers) || aiMaxWorkers < 1 || aiMaxWorkers > 100 || Math.floor(aiMaxWorkers) !== aiMaxWorkers) {
+      showBanner("err", "Google AI Studio 最大工作线程必须是 1–100 的整数"); return;
+    }
     var appVersion = trim(draft.workbuddy.app_version);
     var cliVersion = trim(draft.workbuddy.cli_version);
     var opencodeVersion = trim(draft.opencode_zen.opencode_version);
     var baseURL = trim(draft.sensenova.base_url);
+    var msBaseURL = trim(draft.modelscope.base_url);
     var mmBaseURL = trim(draft.minimax_code.base_url);
+    var aiProxy = trim(draft.aistudio2api.proxy);
+    var aiDataDir = trim(draft.aistudio2api.data_dir);
     if (!appVersion || !cliVersion || !opencodeVersion) { showBanner("err", "版本字段不能为空"); return; }
     if (!/^https?:\/\/[^/\s]+/i.test(baseURL)) { showBanner("err", "SenseNova Base URL 必须是 http(s) 地址"); return; }
+    if (!/^https?:\/\/[^/\s]+/i.test(msBaseURL)) { showBanner("err", "ModelScope Base URL 必须是 http(s) 地址"); return; }
     if (mmBaseURL && !/^https?:\/\/[^/\s]+/i.test(mmBaseURL)) { showBanner("err", "MiniMax Code Base URL 必须是 http(s) 地址"); return; }
+    if (aiProxy && !/^(https?|socks5h?):\/\/[^/\s]+/i.test(aiProxy)) { showBanner("err", "Google AI Studio 代理必须是 http(s) 或 socks5 地址"); return; }
     state.settingsSaving = true;
     setBusy(true);
     try {
@@ -1621,8 +1738,16 @@
         app_version: appVersion,
         cli_version: cliVersion,
         sensenova: { max_concurrency: snMax, base_url: baseURL },
+        modelscope: { max_concurrency: msMax, base_url: msBaseURL },
         opencode_zen: { max_concurrency: ozMax, opencode_version: opencodeVersion },
-        minimax_code: { max_concurrency: mmMax, region: draft.minimax_code.region, base_url: mmBaseURL }
+        minimax_code: { max_concurrency: mmMax, region: draft.minimax_code.region, base_url: mmBaseURL },
+        aistudio2api: {
+          data_dir: aiDataDir,
+          proxy: aiProxy,
+          per_account_concurrency: aiPerAccount,
+          max_active_workers: aiMaxWorkers,
+          enable_assistant_models: !!draft.aistudio2api.enable_assistant_models
+        }
       });
       state.settingsDirty = false;
       await delay(1200);
@@ -1754,7 +1879,7 @@
     if (saveSettingsBtn) saveSettingsBtn.disabled = busy || !state.settingsDirty || !state.settingsDraft;
     var reloadSettingsBtn = $("btnReloadSettings");
     if (reloadSettingsBtn) reloadSettingsBtn.disabled = busy || !state.settingsDirty;
-    ["btnAddWorkbuddy", "btnAddWorkbuddyAI", "btnAddZen", "btnAddMiniMax", "btnAddMiniMaxGlobal"].forEach(function (id) {
+    ["btnAddWorkbuddy", "btnAddWorkbuddyAI", "btnAddZen", "btnAddMiniMax", "btnAddMiniMaxGlobal", "btnAddAIStudio"].forEach(function (id) {
       var btn = $(id);
       if (btn) btn.disabled = busy || state.oauthBusy;
     });
@@ -2231,6 +2356,8 @@
     if (addMiniMax) addMiniMax.addEventListener("click", function () { startOAuth("minimax-code"); });
     var addMiniMaxGlobal = $("btnAddMiniMaxGlobal");
     if (addMiniMaxGlobal) addMiniMaxGlobal.addEventListener("click", function () { startOAuth("minimax-code-global"); });
+    var addAIStudio = $("btnAddAIStudio");
+    if (addAIStudio) addAIStudio.addEventListener("click", function () { startOAuth("aistudio2api"); });
     var oauthCancel = $("oauthFlowCancel");
     if (oauthCancel) oauthCancel.addEventListener("click", function () {
       cancelOAuthFlow(false);
@@ -2239,6 +2366,8 @@
 
     var senseForm = $("senseNovaKeyForm");
     if (senseForm) senseForm.addEventListener("submit", submitSenseNovaKey);
+    var modelScopeForm = $("modelScopeTokenForm");
+    if (modelScopeForm) modelScopeForm.addEventListener("submit", submitModelScopeToken);
 
     var modelSearch = $("modelSearch");
     if (modelSearch) {

@@ -81,7 +81,7 @@ type enterpriseUsage struct {
 // providers to their own capability handlers.
 func quotaDescription() pluginapi.QuotaDescribeResponse {
 	return pluginapi.QuotaDescribeResponse{
-		SupportedProviders: []string{credentialProvider, senseNovaProvider, opencodezen.Provider(), miniMaxCodeProvider},
+		SupportedProviders: []string{credentialProvider, senseNovaProvider, modelScopeProvider, opencodezen.Provider(), miniMaxCodeProvider, aiStudioProvider},
 		DisplayName:        "OMC Free Tier",
 		SupportsReset:      false,
 	}

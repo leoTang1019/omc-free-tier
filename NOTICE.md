@@ -84,6 +84,18 @@ following what OpenCode itself sends:
   calls until complete, cut-short handling, and bare JSON payload forwarding to the
   host's SSE framing.
 
+## Google AI Studio protocol references
+
+The Google AI Studio provider is embedded from the MIT-licensed
+[`Akias86/cpa-plugin-aistudio2api`](https://github.com/Akias86/cpa-plugin-aistudio2api)
+project, itself a native CLIProxyAPI port of the MIT-licensed
+[`Mag1cFall/AIStudio2API`](https://github.com/Mag1cFall/AIStudio2API) protocol
+stack. The vendored source lives in `go/third_party/aistudio2api/` and retains
+its MIT license. Local changes are limited to JSON bridge plumbing, a
+runtime-free fallback model catalogue and the plugin's own configuration and
+dispatch wiring. The embedded runtime uses prebuilt SpiderMonkey and libwebp
+static libraries published by the upstream project repositories.
+
 WorkBuddy, CodeBuddy, SenseNova, OpenCode and their marks belong to their owners.
 This project is not affiliated with or endorsed by them.
 
@@ -100,6 +112,9 @@ the service a credential signs in to.
 
 `assets/sensenova.png` is SenseNova's official platform icon
 (`https://www.sensenova.cn/icon.png`), used to identify the SenseNova provider.
+
+`assets/aistudio.svg` is this project's own four-point star mark for Google AI
+Studio; it is not Google's trademarked logo.
 
 `assets/logo.png` is this plugin's own neutral store face: a multi-service glyph on
 the OMC sticker style. It identifies the plugin rather than any one service, and no

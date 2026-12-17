@@ -184,7 +184,7 @@ func TestManagementRoutesAndManualRun(t *testing.T) {
 	}
 	reg := out.(map[string]any)
 	routes := reg["routes"].([]map[string]any)
-	if len(routes) != 4 || routes[0]["method"] != "GET" || routes[0]["path"] != "/plugins/"+pluginStoreID+"/automation" {
+	if len(routes) != 5 || routes[0]["method"] != "GET" || routes[0]["path"] != "/plugins/"+pluginStoreID+"/automation" {
 		t.Fatalf("routes = %+v", routes)
 	}
 	if routes[1]["method"] != "POST" || routes[1]["path"] != "/plugins/"+pluginStoreID+"/automation/run" {
@@ -193,8 +193,11 @@ func TestManagementRoutesAndManualRun(t *testing.T) {
 	if routes[2]["method"] != "POST" || routes[2]["path"] != "/plugins/"+pluginStoreID+"/sensenova/accounts" {
 		t.Fatalf("SenseNova account route = %+v", routes[2])
 	}
-	if routes[3]["method"] != "GET" || routes[3]["path"] != "/plugins/"+pluginStoreID+"/models" {
-		t.Fatalf("console models route = %+v", routes[3])
+	if routes[3]["method"] != "POST" || routes[3]["path"] != "/plugins/"+pluginStoreID+"/modelscope/accounts" {
+		t.Fatalf("ModelScope account route = %+v", routes[3])
+	}
+	if routes[4]["method"] != "GET" || routes[4]["path"] != "/plugins/"+pluginStoreID+"/models" {
+		t.Fatalf("console models route = %+v", routes[4])
 	}
 
 	res, err := handleMethod("management.handle", mustJSON(t, map[string]any{

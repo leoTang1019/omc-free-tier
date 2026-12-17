@@ -145,3 +145,32 @@ func hostRPC(method string, payload any, result any) error {
 	}
 	return nil
 }
+
+// hostRPCEnvelope calls one host method and returns the raw CPA response
+// envelope. The embedded AI Studio runtime decodes envelopes itself because it
+// shares CPA's plugin contract.
+func hostRPCEnvelope(method string, payload []byte) ([]byte, error) {
+	cm := C.CString(method)
+	defer C.free(unsafe.Pointer(cm))
+	var cp unsafe.Pointer
+	if len(payload) > 0 {
+		cp = C.CBytes(payload)
+		defer C.free(cp)
+	}
+	var req *C.uint8_t
+	if cp != nil {
+		req = (*C.uint8_t)(cp)
+	}
+	var out C.cliproxy_buffer
+	rc := C.call_host_api(cm, req, C.size_t(len(payload)), &out)
+	if out.ptr != nil {
+		defer C.free_host_buffer(out.ptr, out.len)
+	}
+	if out.ptr == nil || out.len == 0 || out.len > 64<<20 {
+		return nil, fmt.Errorf("host callback unavailable")
+	}
+	if rc != 0 {
+		return nil, fmt.Errorf("host callback failed")
+	}
+	return C.GoBytes(out.ptr, C.int(out.len)), nil
+}

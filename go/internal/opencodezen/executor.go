@@ -41,15 +41,17 @@ func acquire(id string) func() {
 }
 
 type requestPlan struct {
-	HTTP       pluginapi.HTTPRequest
-	Chat       map[string]any
-	Model      zenModel
-	Policy     toolPolicy
-	Credential credential
+	HTTP        pluginapi.HTTPRequest
+	Chat        map[string]any
+	Model       zenModel
+	Policy      toolPolicy
+	Credential  credential
+	ProxyURL    string
+	DirectProxy bool
 }
 
 // prepareRequest turns an OpenAI chat completion into the request OpenCode 2
-// sends Zen: the five core tools, OpenCode's environment block, its session and
+// sends Zen: the twelve core tools, OpenCode's environment block, its session and
 // project ids, and its headers in its own order.
 func prepareRequest(req pluginapi.ExecutorRequest, sender httpSender) (requestPlan, error) {
 	var plan requestPlan
@@ -105,12 +107,15 @@ func prepareRequest(req pluginapi.ExecutorRequest, sender httpSender) (requestPl
 		"X-Session-Affinity":    {session},
 		"X-Session-Id":          {session},
 	}
+	proxyURL, directProxy := proxyForRequest(req)
 	return requestPlan{
-		HTTP:       pluginapi.HTTPRequest{Method: "POST", URL: zenChatBase + zenChatPath, Headers: headers, Body: body},
-		Chat:       chat,
-		Model:      m,
-		Policy:     policy,
-		Credential: c,
+		HTTP:        pluginapi.HTTPRequest{Method: "POST", URL: zenChatBase + zenChatPath, Headers: headers, Body: body},
+		Chat:        chat,
+		Model:       m,
+		Policy:      policy,
+		Credential:  c,
+		ProxyURL:    proxyURL,
+		DirectProxy: directProxy,
 	}, nil
 }
 
@@ -137,7 +142,7 @@ func execute(req pluginapi.ExecutorRequest, sender httpSender) (pluginapi.Execut
 	}
 	release := acquire(req.AuthID)
 	defer release()
-	resp, err := sender.Do(plan.HTTP)
+	resp, err := sendChatRequest(plan, sender)
 	if err != nil {
 		return pluginapi.ExecutorResponse{}, transportFailure(err)
 	}
@@ -166,6 +171,19 @@ func execute(req pluginapi.ExecutorRequest, sender httpSender) (pluginapi.Execut
 	}, nil
 }
 
+// sendChatRequest keeps injected senders for offline tests while production
+// uses the Bun-shaped transport Zen's free gateway requires.
+func sendChatRequest(plan requestPlan, sender httpSender) (pluginapi.HTTPResponse, error) {
+	if directTransportActive() {
+		return doDirectChat(plan)
+	}
+	switch sender.(type) {
+	case cpaSender, *cpaSender:
+		return doDirectChat(plan)
+	}
+	return sender.Do(plan.HTTP)
+}
+
 type hostStreamResponse struct {
 	StatusCode int         `json:"status_code"`
 	Headers    http.Header `json:"headers"`
@@ -179,6 +197,12 @@ type hostReadResponse struct {
 }
 
 func readHostStream(id string) (hostReadResponse, error) {
+	if strings.HasPrefix(id, directStreamPrefix) {
+		if response, ok, err := readDirectStream(id); ok {
+			return response, err
+		}
+		return hostReadResponse{Done: true}, nil
+	}
 	var r hostReadResponse
 	if err := hostRPC("host.http.stream_read", map[string]any{"stream_id": id}, &r); err != nil {
 		return r, &transportError{cause: err.Error()}
@@ -190,6 +214,10 @@ func readHostStream(id string) (hostReadResponse, error) {
 }
 
 func closeHostStream(id string) {
+	if strings.HasPrefix(id, directStreamPrefix) {
+		_ = closeDirectStream(id)
+		return
+	}
 	_ = hostRPC("host.http.stream_close", map[string]any{"stream_id": id}, nil)
 }
 
@@ -246,10 +274,8 @@ var (
 	pumpFinished func(source string)
 )
 
-func openUpstreamStream(plan requestPlan, callbackID string) (hostStreamResponse, error) {
-	var response hostStreamResponse
-	err := hostRPC("host.http.do_stream", map[string]any{"host_callback_id": callbackID, "request": plan.HTTP}, &response)
-	return response, err
+func openUpstreamStream(plan requestPlan, _ string) (hostStreamResponse, error) {
+	return openDirectChatStream(plan)
 }
 
 // streamPump copies one Zen event stream into the host stream. A frame is

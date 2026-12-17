@@ -55,7 +55,8 @@ type config struct {
 	// RiskControl contains optional client-side admission limits for WorkBuddy.
 	RiskControl riskControlConfig `yaml:"risk_control"`
 	// DisabledProviders names provider instances this plugin does not route:
-	// workbuddy, workbuddy-ai, sensenova, opencode-zen-free or minimax-code.
+	// workbuddy, workbuddy-ai, sensenova, modelscope, opencode-zen-free,
+	// minimax-code or aistudio2api.
 	DisabledProviders []string `yaml:"disabled_providers"`
 	// DisabledModels names provider-scoped models this plugin never advertises
 	// or executes. Each entry is "provider:model"; existing per-provider
@@ -368,6 +369,9 @@ func configure(raw []byte) error {
 	if err := configureMiniMaxCode(raw); err != nil {
 		return err
 	}
+	if err := configureAIStudio2API(raw); err != nil {
+		return err
+	}
 	configMu.Lock()
 	currentConfig = c
 	configMu.Unlock()
@@ -421,7 +425,7 @@ func modelExcluded(model string) bool {
 // pluginProviderOrder is the stable order used by configuration validation and
 // the management console. WorkBuddy's two builds are separate provider
 // instances even though they share one CPA credential key.
-var pluginProviderOrder = []string{siteWorkBuddy, siteWorkBuddyAI, senseNovaProvider, opencodezen.Provider(), miniMaxCodeProvider}
+var pluginProviderOrder = []string{siteWorkBuddy, siteWorkBuddyAI, senseNovaProvider, modelScopeProvider, opencodezen.Provider(), miniMaxCodeProvider, aiStudioProvider}
 
 func normalizePluginProviderID(raw string) (string, bool) {
 	id := strings.ToLower(strings.TrimSpace(raw))
@@ -431,6 +435,8 @@ func normalizePluginProviderID(raw string) (string, bool) {
 	switch id {
 	case "minimax", "mcode", miniMaxCodeGlobalEntry, "minimax-code-intl":
 		id = miniMaxCodeProvider
+	case "aistudio", "google-aistudio":
+		id = aiStudioProvider
 	}
 	for _, allowed := range pluginProviderOrder {
 		if id == allowed {

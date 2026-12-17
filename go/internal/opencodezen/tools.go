@@ -15,7 +15,7 @@ import (
 // todo_write, webfetch -> web_fetch), when exactly one does. A name two of the
 // agent's tools fold to is never guessed between.
 
-// coreTools are OpenCode 2's own core tools, which Zen's free tier expects a
+// coreTools are OpenCode 2.1's own core tools, which Zen's free tier expects a
 // request to carry. Each takes OpenCode's own first parameter. They are
 // described as not available: a call of one the agent does not have reaches the
 // agent like any other unknown tool.
@@ -23,8 +23,15 @@ var coreTools = []struct{ name, parameter string }{
 	{"edit", "path"},
 	{"glob", "pattern"},
 	{"grep", "pattern"},
+	{"question", "questions"},
 	{"read", "path"},
 	{"shell", "command"},
+	{"skill", "id"},
+	{"subagent", "agent"},
+	{"webfetch", "url"},
+	{"websearch", "query"},
+	{"write", "path"},
+	{"execute", "code"},
 }
 
 // toolPolicy is what the agent declared and how a refused name was mapped.
@@ -36,7 +43,7 @@ type toolPolicy struct {
 	renamed map[string]string
 }
 
-// normalizeTools makes the request the one Zen serves: the five core tools are
+// normalizeTools makes the request the one Zen serves: the twelve core tools are
 // present, and a name Zen refuses is sent under another name. It answers the
 // policy a reply is read back through.
 func normalizeTools(chat map[string]any) (toolPolicy, error) {
@@ -107,6 +114,10 @@ var refusedTogether = []struct {
 	names []string
 	as    map[string]string
 }{
+	{
+		names: []string{"exec_command", "write_stdin"},
+		as:    map[string]string{"exec_command": "run_command", "write_stdin": "stdin_input"},
+	},
 	{
 		names: []string{"ReportFindings", "ScheduleWakeup"},
 		as:    map[string]string{"ReportFindings": "findings_report", "ScheduleWakeup": "wakeup_schedule"},

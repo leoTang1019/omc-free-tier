@@ -16,8 +16,12 @@ var pluginModelPrefixes = map[string]struct{}{
 	siteWorkBuddy:          {},
 	siteWorkBuddyAI:        {},
 	senseNovaProvider:      {},
+	modelScopeProvider:     {},
 	opencodezen.Provider(): {},
 	miniMaxCodeProvider:    {},
+	aiStudioProvider:       {},
+	"aistudio":             {},
+	"google-aistudio":      {},
 }
 
 // providerModelTag returns the routing prefix and human label for one provider
@@ -36,10 +40,14 @@ func providerModelTag(instance string) (prefix, label string) {
 		return siteWorkBuddyAI, "WorkBuddy AI"
 	case senseNovaProvider:
 		return senseNovaProvider, senseNovaDisplayName
+	case modelScopeProvider:
+		return modelScopeProvider, modelScopeDisplayName
 	case opencodezen.Provider():
 		return opencodezen.Provider(), "OpenCode Zen"
 	case miniMaxCodeProvider:
 		return miniMaxCodeProvider, miniMaxCodeDisplayName
+	case aiStudioProvider:
+		return aiStudioProvider, aiStudioDisplayName
 	default:
 		return "", ""
 	}

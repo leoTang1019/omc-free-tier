@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>OMC Free Tier 控制台</title>
-  <link rel="stylesheet" href="automation.css?v=4">
+  <link rel="stylesheet" href="automation.css?v=5">
 </head>
 <body>
   <div class="ambient" aria-hidden="true"></div>
@@ -78,6 +78,33 @@
           </div>
           <div id="overviewAutomation" class="overview-automation"></div>
         </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <div class="eyebrow">MODELSCOPE TOKENS</div>
+              <h2>添加 ModelScope Access Token</h2>
+            </div>
+            <div class="hint">支持多个令牌；每个不同令牌保存为独立凭证，重复提交同一令牌会更新原凭证</div>
+          </div>
+          <form id="modelScopeTokenForm" class="provider-form-grid">
+            <div class="field">
+              <label for="modelScopeToken">Access Token</label>
+              <input id="modelScopeToken" type="password" autocomplete="off" spellcheck="false" placeholder="ms-...">
+            </div>
+            <div class="field">
+              <label for="modelScopeLabel">显示名称（可选）</label>
+              <input id="modelScopeLabel" type="text" autocomplete="off" placeholder="例如：Team 账号">
+            </div>
+            <div class="field">
+              <label for="modelScopeBase">Base URL（可选）</label>
+              <input id="modelScopeBase" type="text" autocomplete="off" spellcheck="false" placeholder="https://api-inference.modelscope.cn/v1">
+            </div>
+            <div class="field field-action">
+              <button class="btn btn-primary" type="submit">保存 Access Token</button>
+            </div>
+          </form>
+        </section>
       </section>
 
       <section class="tab-view" id="view-accounts" data-view="accounts" hidden>
@@ -93,6 +120,7 @@
               <button id="btnAddZen" class="btn btn-ghost btn-sm" type="button">+ OpenCode Zen</button>
               <button id="btnAddMiniMax" class="btn btn-ghost btn-sm" type="button">+ MiniMax Code</button>
               <button id="btnAddMiniMaxGlobal" class="btn btn-ghost btn-sm" type="button">+ MiniMax Global</button>
+              <button id="btnAddAIStudio" class="btn btn-ghost btn-sm" type="button">+ Google AI Studio</button>
             </div>
           </div>
           <div id="accountFilters" class="chip-tabs" role="tablist" aria-label="账号筛选"></div>
@@ -250,6 +278,6 @@
     <span>所有结果显示均来自 CPA 受认证管理接口</span>
   </footer>
 
-  <script src="automation.js?v=4" defer></script>
+  <script src="automation.js?v=5" defer></script>
 </body>
 </html>

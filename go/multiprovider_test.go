@@ -46,7 +46,7 @@ func TestDispatchRoutesEveryProvider(t *testing.T) {
 		t.Fatalf("primary OAuth identifier = %v", auth["identifier"])
 	}
 	providers := auth["credential_providers"].([]string)
-	if len(providers) != 4 || providers[0] != credentialProvider || providers[1] != senseNovaProvider || providers[2] != "opencode-zen-free" || providers[3] != miniMaxCodeProvider {
+	if len(providers) != 8 || providers[0] != credentialProvider || providers[1] != senseNovaProvider || providers[2] != modelScopeProvider || providers[3] != "opencode-zen-free" || providers[4] != miniMaxCodeProvider || providers[5] != aiStudioProvider || providers[6] != "aistudio" || providers[7] != "google-aistudio" {
 		t.Fatalf("credential_providers = %v", providers)
 	}
 
@@ -96,7 +96,7 @@ func TestDispatchRoutesEveryProvider(t *testing.T) {
 			t.Fatalf("provider %q has no fallback models", reg.Provider)
 		}
 	}
-	if len(gotProviders) != 4 || gotProviders[0] != credentialProvider || gotProviders[1] != "opencode-zen-free" || gotProviders[2] != senseNovaProvider || gotProviders[3] != miniMaxCodeProvider {
+	if len(gotProviders) != 6 || gotProviders[0] != credentialProvider || gotProviders[1] != "opencode-zen-free" || gotProviders[2] != senseNovaProvider || gotProviders[3] != modelScopeProvider || gotProviders[4] != miniMaxCodeProvider || gotProviders[5] != aiStudioProvider {
 		t.Fatalf("static registrations = %v", gotProviders)
 	}
 
@@ -105,7 +105,7 @@ func TestDispatchRoutesEveryProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	describe := describeOut.(pluginapi.QuotaDescribeResponse)
-	if len(describe.SupportedProviders) != 4 || describe.DisplayName != "OMC Free Tier" {
+	if len(describe.SupportedProviders) != 6 || describe.DisplayName != "OMC Free Tier" {
 		t.Fatalf("quota describe = %+v", describe)
 	}
 

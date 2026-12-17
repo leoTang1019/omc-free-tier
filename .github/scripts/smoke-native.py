@@ -19,10 +19,11 @@ OAUTH_ENTRIES = (
     ("opencode-zen-free", "OpenCode Zen Free", "zen.png"),
     ("minimax-code", "MiniMax Code", "minimax.png"),
     ("minimax-code-global", "MiniMax Code Global", "minimax.png"),
+    ("aistudio2api", "Google AI Studio", "aistudio.svg"),
 )
 OAUTH_IDENTIFIER = "workbuddy"
 EXECUTOR_PROVIDER = "sensenova"
-CREDENTIAL_PROVIDERS = ("workbuddy", "opencode-zen-free", "sensenova", "minimax-code")
+CREDENTIAL_PROVIDERS = ("workbuddy", "opencode-zen-free", "sensenova", "modelscope", "minimax-code", "aistudio2api")
 # Served artwork is compared against the embedded sources, so a stale or
 # swapped deployment cannot pass. Provider marks may be SVG or PNG.
 ASSETS = (
@@ -31,7 +32,9 @@ ASSETS = (
     ("codebuddy-color.svg", "image/svg+xml"),
     ("zen.png", "image/png"),
     ("sensenova.png", "image/png"),
+    ("modelscope.svg", "image/svg+xml"),
     ("minimax.png", "image/png"),
+    ("aistudio.svg", "image/svg+xml"),
 )
 
 
@@ -120,7 +123,7 @@ def smoke(library, version, descriptor):
                 raise ValueError(f"native {method} must name the API-key provider {EXECUTOR_PROVIDER}")
         management = rpc("management.register", {})
         resources = management["resources"]
-        expected_resources = ["/logo.png", "/workbuddy.svg", "/codebuddy-color.svg", "/zen.png", "/sensenova.png", "/minimax.png", "/omc.json", "/automation", "/automation.css", "/automation.js"]
+        expected_resources = ["/logo.png", "/workbuddy.svg", "/codebuddy-color.svg", "/zen.png", "/sensenova.png", "/modelscope.svg", "/minimax.png", "/aistudio.svg", "/omc.json", "/aistudio-login", "/automation", "/automation.css", "/automation.js"]
         if [entry["path"] for entry in resources] != expected_resources:
             raise ValueError("native public resources must declare exactly the expected assets and automation console")
         menus = {entry["path"]: entry.get("menu", "") for entry in resources}
@@ -131,12 +134,17 @@ def smoke(library, version, descriptor):
             ("GET", f"/plugins/{PLUGIN_ID}/automation"),
             ("POST", f"/plugins/{PLUGIN_ID}/automation/run"),
             ("POST", f"/plugins/{PLUGIN_ID}/sensenova/accounts"),
+            ("POST", f"/plugins/{PLUGIN_ID}/modelscope/accounts"),
             ("GET", f"/plugins/{PLUGIN_ID}/models"),
         ] or any(route.get("menu") for route in routes):
             raise ValueError("native authenticated management routes must declare automation status and run endpoints")
         prefix = f"/v0/resource/plugins/{PLUGIN_ID}"
         assets = {name: ((ROOT / "go" / "assets" / name).read_bytes(), content_type) for name, content_type in ASSETS}
         assets["omc.json"] = (descriptor, "application/json; charset=utf-8")
+        assets["aistudio-login"] = (
+            b"Google AI Studio sign-in runs in an isolated Chrome/Edge/Brave window opened by the plugin on the machine running CPA. Complete sign-in there and return to the host; this page can be closed. If no local browser is available, import an AI Studio credential JSON in the host credential manager.\n",
+            "text/plain; charset=utf-8",
+        )
         assets["automation"] = ((ROOT / "go" / "assets" / "automation-ui.html").read_bytes(), "text/html; charset=utf-8")
         assets["automation.css"] = ((ROOT / "go" / "assets" / "automation-ui.css").read_bytes(), "text/css; charset=utf-8")
         assets["automation.js"] = ((ROOT / "go" / "assets" / "automation-ui.js").read_bytes(), "application/javascript; charset=utf-8")
