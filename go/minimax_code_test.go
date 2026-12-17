@@ -926,6 +926,141 @@ func TestMiniMaxCodeQuotaCandidatesPreferDocumentedPlatformHosts(t *testing.T) {
 	}
 }
 
+func TestMiniMaxCodeQuotaReportsTokenPlanSummaryAndExpiry(t *testing.T) {
+	resetPluginState()
+	t.Cleanup(func() { _ = configure(nil) })
+	expiresAt := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC).UnixMilli()
+	usageGroupID := ""
+	sender := &fakeSender{reply: func(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
+		switch {
+		case strings.HasPrefix(req.URL, "https://agent.minimax.cn/v1/api/user/info"):
+			return jsonReply(200, `{"data":{"userInfo":{"realUserID":"user-42"}}}`), nil
+		case strings.HasPrefix(req.URL, "https://agent.minimax.cn/matrix/api/v1/user/get_user_extra_info"):
+			return jsonReply(200, `{"data":{"workspaces":[{"workspace_type":0,"workspace_id":"workspace-42","op_group_id":"personal-group","has_token_plan":true}]}}`), nil
+		case strings.HasPrefix(req.URL, "https://agent.minimax.cn/matrix/api/v1/commerce/get_membership_info"):
+			return jsonReply(200, `{"data":{"has_token_plan":true,"token_plan_tier":"go","token_plan_expires_at":`+jsonInt(expiresAt)+`,"tp_remains":123456.5,"op_group_id":"membership-group","op_credit_summary":{"total_remaining_amount":25,"free_remaining_amount":10,"purchased_remaining_amount":15}}}`), nil
+		case strings.HasPrefix(req.URL, "https://www.minimaxi.com/v1/api/openplatform/coding_plan/remains"):
+			usageGroupID = req.Headers.Get("X-Group-Id")
+			return jsonReply(200, `{"model_remains":[{"model_name":"general","current_interval_status":1,"current_interval_total_count":150,"current_interval_usage_count":120,"current_interval_remaining_percent":"80","current_weekly_status":1,"current_weekly_total_count":100,"current_weekly_usage_count":70,"current_weekly_remaining_percent":70}]}`), nil
+		default:
+			t.Fatalf("unexpected quota request: %s %s", req.Method, req.URL)
+		}
+		return pluginapi.HTTPResponse{}, nil
+	}}
+
+	quota, err := miniMaxCodeQuotaFetch(pluginapi.QuotaFetchRequest{StorageJSON: miniMaxCodeTestCredential("cn")}, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if quota.Subscription == nil || quota.Subscription.Plan != "MiniMax Token Plan Go" || quota.Subscription.TierID != "minimax-token-plan" || quota.Subscription.TierName != "China" {
+		t.Fatalf("subscription = %+v", quota.Subscription)
+	}
+	metrics := make(map[string]float64, len(quota.Summary))
+	for _, metric := range quota.Summary {
+		metrics[metric.Key] = metric.Value
+	}
+	if len(quota.Summary) != 4 || metrics["remaining"] != 25 || metrics["free"] != 10 || metrics["purchased"] != 15 || metrics["token_remaining"] != 123456.5 {
+		t.Fatalf("summary = %+v", quota.Summary)
+	}
+	if len(quota.Groups) != 2 || len(quota.Groups[0].Buckets) != 2 {
+		t.Fatalf("groups = %+v", quota.Groups)
+	}
+	if quota.Groups[0].Buckets[0].RemainingFraction != 0.8 || quota.Groups[0].Buckets[1].RemainingFraction != 0.7 {
+		t.Fatalf("buckets = %+v", quota.Groups[0].Buckets)
+	}
+	if quota.Groups[1].DisplayName != "Plan expiry" || len(quota.Groups[1].Buckets) != 1 || !strings.Contains(quota.Groups[1].Buckets[0].Description, "2030-01-02T03:04:05Z") {
+		t.Fatalf("expiry group = %+v", quota.Groups[1])
+	}
+	if usageGroupID != "personal-group" {
+		t.Fatalf("usage group ID = %q", usageGroupID)
+	}
+}
+
+func TestMiniMaxCodeQuotaUsesOpCreditsWithoutTokenPlan(t *testing.T) {
+	resetPluginState()
+	t.Cleanup(func() { _ = configure(nil) })
+	sender := &fakeSender{reply: func(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
+		switch {
+		case strings.HasPrefix(req.URL, "https://agent.minimax.io/v1/api/user/info"):
+			return jsonReply(200, `{"data":{"user_info":{"real_user_id":"user-99"}}}`), nil
+		case strings.HasPrefix(req.URL, "https://agent.minimax.io/matrix/api/v1/user/get_user_extra_info"):
+			return jsonReply(200, `{"data":{"workspaces":[{"workspace_type":0,"workspace_id":"workspace-99","has_token_plan":false}]}}`), nil
+		case strings.HasPrefix(req.URL, "https://agent.minimax.io/matrix/api/v1/commerce/get_membership_info"):
+			return jsonReply(200, `{"data":{"has_token_plan":false,"plan_name":"Basic","opcredit_balance":"500"}}`), nil
+		default:
+			t.Fatalf("unexpected request without token plan: %s %s", req.Method, req.URL)
+		}
+		return pluginapi.HTTPResponse{}, nil
+	}}
+
+	quota, err := miniMaxCodeQuotaFetch(pluginapi.QuotaFetchRequest{StorageJSON: miniMaxCodeTestCredential("global")}, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if quota.Subscription == nil || quota.Subscription.Plan != "Basic" || quota.Subscription.TierID != "minimax" {
+		t.Fatalf("subscription = %+v", quota.Subscription)
+	}
+	if len(quota.Groups) != 0 || len(quota.Summary) != 1 || quota.Summary[0].Key != "remaining" || quota.Summary[0].Value != 500 {
+		t.Fatalf("quota = %+v", quota)
+	}
+	if sender.count() != 3 {
+		t.Fatalf("request count = %d, want 3", sender.count())
+	}
+}
+
+func TestMiniMaxCodeQuotaKeepsTokenPlanSummaryWhenWindowsFail(t *testing.T) {
+	resetPluginState()
+	t.Cleanup(func() { _ = configure(nil) })
+	expiresAt := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC).UnixMilli()
+	sender := &fakeSender{reply: func(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
+		switch {
+		case strings.HasPrefix(req.URL, "https://agent.minimax.cn/v1/api/user/info"):
+			return jsonReply(200, `{"data":{"userInfo":{"realUserID":"user-42"}}}`), nil
+		case strings.HasPrefix(req.URL, "https://agent.minimax.cn/matrix/api/v1/user/get_user_extra_info"):
+			return jsonReply(200, `{"data":{"workspaces":[{"workspace_type":0,"workspace_id":"workspace-42","has_token_plan":true}]}}`), nil
+		case strings.HasPrefix(req.URL, "https://agent.minimax.cn/matrix/api/v1/commerce/get_membership_info"):
+			return jsonReply(200, `{"data":{"has_token_plan":true,"token_plan_tier":"Pro","token_plan_expires_at":`+jsonInt(expiresAt)+`,"tp_remains":1000}}`), nil
+		default:
+			return jsonReply(500, `{}`), nil
+		}
+	}}
+
+	quota, err := miniMaxCodeQuotaFetch(pluginapi.QuotaFetchRequest{StorageJSON: miniMaxCodeTestCredential("cn")}, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if quota.Subscription == nil || quota.Subscription.Plan != "MiniMax Token Plan Pro" || quota.Subscription.TierID != "minimax-token-plan" {
+		t.Fatalf("subscription = %+v", quota.Subscription)
+	}
+	if len(quota.Summary) != 1 || quota.Summary[0].Key != "token_remaining" || quota.Summary[0].Value != 1000 {
+		t.Fatalf("summary = %+v", quota.Summary)
+	}
+	if len(quota.Groups) != 1 || quota.Groups[0].DisplayName != "Plan expiry" {
+		t.Fatalf("groups = %+v", quota.Groups)
+	}
+	if sender.count() != 5 {
+		t.Fatalf("request count = %d, want 5", sender.count())
+	}
+}
+
+func TestMiniMaxCodeQuotaWindowStatusAndCountFallbacks(t *testing.T) {
+	body := `{"model_remains":[` +
+		`{"model_name":"general","current_interval_status":1,"current_interval_total_count":100,"current_interval_usage_count":30,"current_weekly_status":1,"current_weekly_total_count":100,"current_weekly_usage_count":"40"},` +
+		`{"model_name":"dropped","current_interval_status":3,"current_weekly_status":3,"current_interval_total_count":100,"current_weekly_total_count":100,"current_interval_remaining_percent":50},` +
+		`{"model_name":"bad-percent","current_interval_status":1,"current_interval_remaining_percent":"-inf"}]}`
+	quota, hasWindows, err := normalizeMiniMaxCodeQuota([]byte(body), "cn", time.Now())
+	if err != nil || !hasWindows || len(quota.Groups) != 1 || len(quota.Groups[0].Buckets) != 2 {
+		t.Fatalf("quota = %+v has=%v err=%v", quota, hasWindows, err)
+	}
+	rolling, weekly := quota.Groups[0].Buckets[0], quota.Groups[0].Buckets[1]
+	if rolling.RemainingFraction != 0.3 || !strings.Contains(rolling.Description, "30 of 100 requests remaining") {
+		t.Fatalf("rolling = %+v", rolling)
+	}
+	if weekly.RemainingFraction != 0.4 || !strings.Contains(weekly.Description, "40 of 100 requests remaining") {
+		t.Fatalf("weekly = %+v", weekly)
+	}
+}
+
 func TestMiniMaxCodeStreamInitialToolInputIsEmitted(t *testing.T) {
 	resetPluginState()
 	converter := newMiniMaxCodeStreamConverter("MiniMax-M4", miniMaxCodeCredential{})

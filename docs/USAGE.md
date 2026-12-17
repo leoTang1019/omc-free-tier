@@ -419,11 +419,13 @@ international site (`https://account.minimax.io`). The plugin's account hosts ar
    reasoning effort) and both JSON and SSE responses are converted back to OpenAI
    chat chunks/completions, including `reasoning_content`, tool calls and usage.
 6. M Plan quota resolves the personal workspace and group through the account
-   gateway, then reads
-   `/v1/api/openplatform/coding_plan/remains` followed (for China) by
-   `/backend/account/token_plan/remains_percent` on the region's platform host;
-   a response with no readable windows still reports the plan name without
-   inventing balances. Token counting and quota reset are not supported (`501`).
+   gateway, reads membership for the plan name, op-credit summary, Token Plan
+   tier, remaining tokens and expiry, then reads the region's 5-hour/7-day
+   windows from `/v1/api/openplatform/coding_plan/remains` followed (for China)
+   by `/backend/account/token_plan/remains_percent`. A window-endpoint failure
+   keeps the membership summary, and an account without a Token Plan reports its
+   op-credit balance instead of inventing windows. Token counting and quota reset
+   are not supported (`501`).
 
 Configuration lives under `minimax_code`: `max_concurrency` (default 2), `region`
 (fallback `cn` or `global` when a login names no entry), optional `base_url`
@@ -556,12 +558,19 @@ POST /v8/management/plugins/omc-free-tier/quota
 ```
 
 `GET` describes the plugin's supported providers (`workbuddy`, `sensenova`,
-`opencode-zen-free`), display name `OMC Free Tier`, reset not supported. For a
+`opencode-zen-free`, `minimax-code`), display name `OMC Free Tier`, reset not
+supported. For a
 WorkBuddy credential, `POST` fetches its credits from
 `POST /billing/meter/get-user-resource-summary` and the plan's cycle from
 `POST /billing/meter/get-user-resource` beside it. Neither call renews the
 credential: WorkBuddy rotates the refresh token on every use and a quota read has
 nowhere to save the new one, so the host renews on its own schedule.
+
+For `minimax-code`, `POST` resolves the personal workspace and group, reads the
+membership summary (`remaining`, optional `free`/`purchased`, and
+`token_remaining` with plan expiry), and reads the M Plan 5-hour/7-day windows.
+If the window endpoint fails, the membership summary is still returned; without
+a Token Plan the plugin reports the op-credit balance and no windows.
 
 For `sensenova` and `opencode-zen-free`, `POST` returns the plan name and empty
 buckets because neither service documents a remaining-balance API; no balance is

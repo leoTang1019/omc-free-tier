@@ -120,9 +120,11 @@ persist `"type": "minimax-code"` with `region` (`cn` or `global`) and
   content and usage.
 - Configuration lives under `minimax_code`: `max_concurrency` (default 2),
   `region`, optional `base_url`, and `exclude_models`. M Plan quota first
-  resolves the personal workspace and group, then reads the region's platform
-  host when available; pay-as-you-go balances remain console-managed. Token
-  counting and quota reset are not supported.
+  resolves the personal workspace and group, then reads account membership for
+  the plan name, op-credit balance, Token Plan tier, remaining tokens and expiry
+  alongside the region's 5-hour and 7-day windows. If the window endpoint fails,
+  the account summary and expiry are still returned. Token counting and quota
+  reset are not supported.
 
 ## SenseNova free public beta
 

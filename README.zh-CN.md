@@ -98,9 +98,9 @@ MiniMax Code 使用 OAuth 2.0 设备码 + PKCE 流程（`mcode-public`、scope
   `X-Mavis-*`、`anthropic-version`）。执行器在 OpenAI 与 Anthropic 间双向转换，覆盖流式
   SSE、图片、工具调用、reasoning 与 usage。
 - 配置位于 `minimax_code`：`max_concurrency`（默认 2）、`region`、可选 `base_url` 和
-  `exclude_models`。M Plan 配额先解析个人工作区和分组，可用时再从对应站点平台读取；
-  按量余额仍在控制台查看。
-  不支持 token 计数和配额重置。
+  `exclude_models`。M Plan 配额先解析个人工作区和分组，再读取账号会员信息中的套餐名、
+  op 点数余额、Token Plan 档位、剩余 token 与到期时间，以及对应站点的 5 小时 / 7 天窗口；
+  窗口接口失败时仍返回账号摘要与到期时间。不支持 token 计数和配额重置。
 
 ## SenseNova 公测免费 API
 

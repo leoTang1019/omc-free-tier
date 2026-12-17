@@ -47,8 +47,15 @@ type miniMaxCodeQuotaRemain struct {
 }
 
 type miniMaxCodeQuotaMembership struct {
-	GroupID      string
-	HasTokenPlan *bool
+	GroupID              string
+	HasTokenPlan         *bool
+	PlanName             string
+	TokenPlanTier        string
+	TokenPlanExpiresAtMs int64
+	TokenPlanRemains     *float64
+	OpRemaining          *float64
+	OpFreeRemaining      *float64
+	OpPurchasedRemaining *float64
 }
 
 type miniMaxCodeQuotaWorkspace struct {
@@ -56,11 +63,37 @@ type miniMaxCodeQuotaWorkspace struct {
 	membership miniMaxCodeQuotaMembership
 }
 
-func miniMaxCodeQuotaSubscription(site miniMaxCodeSite) *pluginapi.QuotaSubscription {
+func miniMaxCodeQuotaSubscription(site miniMaxCodeSite, membership miniMaxCodeQuotaMembership) *pluginapi.QuotaSubscription {
+	plan, tierID := miniMaxCodeQuotaPlan(membership)
 	return &pluginapi.QuotaSubscription{
-		Plan:     "MiniMax Code M Plan",
+		Plan:     plan,
 		TierName: miniMaxCodeRegionName(site.Region),
+		TierID:   tierID,
 	}
+}
+
+func miniMaxCodeQuotaPlan(membership miniMaxCodeQuotaMembership) (string, string) {
+	if miniMaxCodeQuotaTokenPlanActive(membership) {
+		plan := "MiniMax Token Plan"
+		if tier := strings.TrimSpace(membership.TokenPlanTier); tier != "" {
+			runes := []rune(tier)
+			plan += " " + strings.ToUpper(string(runes[0])) + string(runes[1:])
+		}
+		return plan, "minimax-token-plan"
+	}
+	if plan := strings.TrimSpace(membership.PlanName); plan != "" {
+		return plan, "minimax"
+	}
+	return "MiniMax Code M Plan", "minimax"
+}
+
+func miniMaxCodeQuotaTokenPlanActive(membership miniMaxCodeQuotaMembership) bool {
+	if membership.HasTokenPlan != nil {
+		return *membership.HasTokenPlan
+	}
+	return strings.TrimSpace(membership.TokenPlanTier) != "" ||
+		membership.TokenPlanExpiresAtMs > 0 ||
+		membership.TokenPlanRemains != nil
 }
 
 func miniMaxCodeQuotaCandidates(site miniMaxCodeSite, override string) ([]string, error) {
@@ -82,14 +115,42 @@ func miniMaxCodeQuotaMembershipFromMap(source map[string]any) miniMaxCodeQuotaMe
 		return out
 	}
 	out.GroupID = miniMaxCodeFirstScalarString(source, "op_group_id", "group_id")
+	out.PlanName = miniMaxCodeFirstString(source, "plan_name", "planName")
+	out.TokenPlanTier = miniMaxCodeFirstString(source, "token_plan_tier", "tokenPlanTier")
+	if value, ok := miniMaxCodeQuotaFirstTimestampMs(source, "token_plan_expires_at", "tokenPlanExpiresAt"); ok {
+		out.TokenPlanExpiresAtMs = value
+	}
+	out.TokenPlanRemains = miniMaxCodeQuotaNumberPointer(source, "tp_remains", "token_plan_remains", "tokenPlanRemains")
 	if value, ok := miniMaxCodeAsBool(source["has_token_plan"]); ok {
 		out.HasTokenPlan = &value
+	} else if value, ok := miniMaxCodeAsBool(source["hasTokenPlan"]); ok {
+		out.HasTokenPlan = &value
+	}
+	if summary := miniMaxCodeNestedMap(source, "op_credit_summary", "opCreditSummary"); summary != nil {
+		out.OpRemaining = miniMaxCodeQuotaNumberPointer(summary, "total_remaining_amount", "totalRemainingAmount")
+		out.OpFreeRemaining = miniMaxCodeQuotaNumberPointer(summary, "free_remaining_amount", "freeRemainingAmount")
+		out.OpPurchasedRemaining = miniMaxCodeQuotaNumberPointer(summary, "purchased_remaining_amount", "purchasedRemainingAmount")
+	}
+	if out.OpRemaining == nil {
+		out.OpRemaining = miniMaxCodeQuotaNumberPointer(source, "opcredit_balance", "op_credit_balance", "total_remains_credit")
 	}
 	return out
 }
 
 func miniMaxCodeQuotaMergeMembership(first, second miniMaxCodeQuotaMembership) miniMaxCodeQuotaMembership {
-	out := miniMaxCodeQuotaMembership{GroupID: firstNonEmpty(first.GroupID, second.GroupID)}
+	out := miniMaxCodeQuotaMembership{
+		GroupID:              firstNonEmpty(first.GroupID, second.GroupID),
+		PlanName:             firstNonEmpty(first.PlanName, second.PlanName),
+		TokenPlanTier:        firstNonEmpty(first.TokenPlanTier, second.TokenPlanTier),
+		TokenPlanExpiresAtMs: first.TokenPlanExpiresAtMs,
+		TokenPlanRemains:     miniMaxCodeQuotaFirstNumber(first.TokenPlanRemains, second.TokenPlanRemains),
+		OpRemaining:          miniMaxCodeQuotaFirstNumber(first.OpRemaining, second.OpRemaining),
+		OpFreeRemaining:      miniMaxCodeQuotaFirstNumber(first.OpFreeRemaining, second.OpFreeRemaining),
+		OpPurchasedRemaining: miniMaxCodeQuotaFirstNumber(first.OpPurchasedRemaining, second.OpPurchasedRemaining),
+	}
+	if out.TokenPlanExpiresAtMs <= 0 {
+		out.TokenPlanExpiresAtMs = second.TokenPlanExpiresAtMs
+	}
 	switch {
 	case first.HasTokenPlan != nil && *first.HasTokenPlan:
 		out.HasTokenPlan = first.HasTokenPlan
@@ -106,7 +167,64 @@ func miniMaxCodeQuotaMergeMembership(first, second miniMaxCodeQuotaMembership) m
 func miniMaxCodeQuotaMembershipFromBody(body map[string]any) miniMaxCodeQuotaMembership {
 	root := miniMaxCodeQuotaMembershipFromMap(body)
 	data := miniMaxCodeAsMap(body["data"])
-	return miniMaxCodeQuotaMergeMembership(root, miniMaxCodeQuotaMembershipFromMap(data))
+	return miniMaxCodeQuotaMergeMembership(miniMaxCodeQuotaMembershipFromMap(data), root)
+}
+
+func miniMaxCodeQuotaNumberPointer(source map[string]any, keys ...string) *float64 {
+	if source == nil {
+		return nil
+	}
+	for _, key := range keys {
+		raw, ok := source[key]
+		if !ok || raw == nil {
+			continue
+		}
+		if value, ok := miniMaxCodeAsNumber(raw); ok {
+			return &value
+		}
+	}
+	return nil
+}
+
+func miniMaxCodeQuotaFirstNumber(first, second *float64) *float64 {
+	if first != nil {
+		return first
+	}
+	return second
+}
+
+func miniMaxCodeQuotaFirstTimestampMs(source map[string]any, keys ...string) (int64, bool) {
+	if source == nil {
+		return 0, false
+	}
+	for _, key := range keys {
+		raw, ok := source[key]
+		if !ok || raw == nil {
+			continue
+		}
+		if value, ok := miniMaxCodeQuotaTimestampMs(raw); ok {
+			return value, true
+		}
+	}
+	return 0, false
+}
+
+func miniMaxCodeQuotaTimestampMs(raw any) (int64, bool) {
+	if number, ok := miniMaxCodeAsNumber(raw); ok {
+		if number <= 0 {
+			return 0, false
+		}
+		if number > 1_000_000_000_000 {
+			return int64(number), true
+		}
+		return int64(number * 1000), true
+	}
+	if text, ok := raw.(string); ok {
+		if parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(text)); err == nil {
+			return parsed.UnixMilli(), true
+		}
+	}
+	return 0, false
 }
 
 func miniMaxCodeQuotaWorkspaceID(value any) (any, bool) {
@@ -343,7 +461,8 @@ func miniMaxCodeQuotaFetch(req pluginapi.QuotaFetchRequest, sender httpSender) (
 	}
 	site := miniMaxCodeSiteForRegion(credential.Region)
 	membership := miniMaxCodeQuotaMembership{GroupID: strings.TrimSpace(credential.GroupID)}
-	if membership.GroupID == "" && strings.TrimSpace(miniMaxCodeBaseOverride(credential)) == "" {
+	membershipResolved := false
+	if strings.TrimSpace(miniMaxCodeBaseOverride(credential)) == "" {
 		resolved, resolveErr := miniMaxCodeQuotaResolveMembership(sender, credential, site)
 		if resolveErr != nil {
 			var detail *pluginabi.Error
@@ -351,11 +470,12 @@ func miniMaxCodeQuotaFetch(req pluginapi.QuotaFetchRequest, sender httpSender) (
 				return pluginapi.QuotaFetchResponse{}, resolveErr
 			}
 		} else {
-			membership = resolved
+			membership = miniMaxCodeQuotaMergeMembership(membership, resolved)
+			membershipResolved = true
 		}
 	}
 	if membership.HasTokenPlan != nil && !*membership.HasTokenPlan {
-		return pluginapi.QuotaFetchResponse{Subscription: miniMaxCodeQuotaSubscription(site), Groups: []pluginapi.QuotaGroup{}}, nil
+		return miniMaxCodeQuotaResponse(site, membership, nil), nil
 	}
 	candidates, err := miniMaxCodeQuotaCandidates(site, miniMaxCodeBaseOverride(credential))
 	if err != nil {
@@ -369,75 +489,134 @@ func miniMaxCodeQuotaFetch(req pluginapi.QuotaFetchRequest, sender httpSender) (
 	if membership.GroupID != "" {
 		headers.Set("X-Group-Id", membership.GroupID)
 	}
-	var (
-		planOnly *pluginapi.QuotaFetchResponse
-		lastErr  error
-	)
+	groups, answered, usageErr := miniMaxCodeQuotaFetchWindows(sender, credential, site, candidates, headers)
+	if usageErr != nil {
+		var detail *pluginabi.Error
+		if errors.As(usageErr, &detail) && detail.Code == "reauth_required" {
+			return pluginapi.QuotaFetchResponse{}, usageErr
+		}
+		if !membershipResolved && !miniMaxCodeQuotaHasAccountData(membership) {
+			return pluginapi.QuotaFetchResponse{}, usageErr
+		}
+	}
+	if len(groups) == 0 && !answered && !membershipResolved && !miniMaxCodeQuotaHasAccountData(membership) {
+		return pluginapi.QuotaFetchResponse{}, pluginabi.NewError("usage_error", "MiniMax Code usage could not be read", http.StatusBadGateway)
+	}
+	return miniMaxCodeQuotaResponse(site, membership, groups), nil
+}
+
+func miniMaxCodeQuotaFetchWindows(sender httpSender, credential miniMaxCodeCredential, site miniMaxCodeSite, candidates []string, headers http.Header) ([]pluginapi.QuotaGroup, bool, error) {
+	answered := false
 	for _, target := range candidates {
 		resp, err := sender.Do(pluginapi.HTTPRequest{Method: http.MethodGet, URL: target, Headers: headers})
 		if err != nil {
-			lastErr = errors.New("MiniMax Code usage request failed")
 			continue
 		}
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			return pluginapi.QuotaFetchResponse{}, pluginabi.NewError("reauth_required", "MiniMax Code sign-in has expired; sign in again", http.StatusUnauthorized)
+			return nil, false, pluginabi.NewError("reauth_required", "MiniMax Code sign-in has expired; sign in again", http.StatusUnauthorized)
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			lastErr = fmt.Errorf("MiniMax Code usage request failed (HTTP %d)", resp.StatusCode)
 			continue
 		}
 		if info := parseMiniMaxCodeFailure(resp.Body); miniMaxCodeFailurePresent(info) {
 			classified := miniMaxCodeClassifiedError(credential, resp.StatusCode, resp.Headers, info)
 			var detail *pluginabi.Error
 			if errors.As(classified, &detail) && detail.Code == "reauth_required" {
-				return pluginapi.QuotaFetchResponse{}, classified
+				return nil, false, classified
 			}
-			lastErr = errors.New("MiniMax Code usage response was refused")
 			continue
 		}
 		quota, hasWindows, err := normalizeMiniMaxCodeQuota(resp.Body, site.Region, time.Now())
 		if err != nil {
-			lastErr = err
 			continue
 		}
+		answered = true
 		if hasWindows {
-			return quota, nil
+			return quota.Groups, true, nil
 		}
-		copy := quota
-		planOnly = &copy
 	}
-	if planOnly != nil {
-		return *planOnly, nil
+	if answered {
+		return nil, true, nil
 	}
-	message := "MiniMax Code usage could not be read"
-	if lastErr != nil {
-		message = "MiniMax Code usage could not be read"
+	return nil, false, pluginabi.NewError("usage_error", "MiniMax Code usage could not be read", http.StatusBadGateway)
+}
+
+func miniMaxCodeQuotaHasAccountData(membership miniMaxCodeQuotaMembership) bool {
+	return membership.HasTokenPlan != nil ||
+		strings.TrimSpace(membership.PlanName) != "" ||
+		strings.TrimSpace(membership.TokenPlanTier) != "" ||
+		membership.TokenPlanExpiresAtMs > 0 ||
+		membership.TokenPlanRemains != nil ||
+		membership.OpRemaining != nil ||
+		membership.OpFreeRemaining != nil ||
+		membership.OpPurchasedRemaining != nil
+}
+
+func miniMaxCodeQuotaResponse(site miniMaxCodeSite, membership miniMaxCodeQuotaMembership, groups []pluginapi.QuotaGroup) pluginapi.QuotaFetchResponse {
+	tokenPlan := miniMaxCodeQuotaTokenPlanActive(membership)
+	response := pluginapi.QuotaFetchResponse{
+		Subscription: miniMaxCodeQuotaSubscription(site, membership),
+		Summary:      miniMaxCodeQuotaMetrics(membership, tokenPlan),
+		Groups:       groups,
 	}
-	return pluginapi.QuotaFetchResponse{}, pluginabi.NewError("usage_error", message, http.StatusBadGateway)
+	if response.Groups == nil {
+		response.Groups = []pluginapi.QuotaGroup{}
+	}
+	if tokenPlan && membership.TokenPlanExpiresAtMs > 0 {
+		response.Groups = append(response.Groups, miniMaxCodeQuotaExpiryGroup(membership.TokenPlanExpiresAtMs))
+	}
+	return response
+}
+
+func miniMaxCodeQuotaMetrics(membership miniMaxCodeQuotaMembership, tokenPlan bool) []pluginapi.QuotaMetric {
+	metrics := make([]pluginapi.QuotaMetric, 0, 4)
+	if membership.OpRemaining != nil && !(tokenPlan && *membership.OpRemaining == 0) {
+		metrics = append(metrics, quotaMetric("remaining", "Total remaining credits", "credits", *membership.OpRemaining))
+	}
+	if membership.OpFreeRemaining != nil && *membership.OpFreeRemaining > 0 {
+		metrics = append(metrics, quotaMetric("free", "Free credits", "credits", *membership.OpFreeRemaining))
+	}
+	if membership.OpPurchasedRemaining != nil && *membership.OpPurchasedRemaining > 0 {
+		metrics = append(metrics, quotaMetric("purchased", "Purchased credits", "credits", *membership.OpPurchasedRemaining))
+	}
+	if tokenPlan && membership.TokenPlanRemains != nil {
+		metrics = append(metrics, quotaMetric("token_remaining", "Token Plan remaining", "tokens", *membership.TokenPlanRemains))
+	}
+	return metrics
+}
+
+func miniMaxCodeQuotaExpiryGroup(expiresAtMs int64) pluginapi.QuotaGroup {
+	return pluginapi.QuotaGroup{
+		DisplayName: "Plan expiry",
+		Buckets: []pluginapi.QuotaBucket{{
+			Window:      "Expiry",
+			Description: "Plan expires " + time.UnixMilli(expiresAtMs).UTC().Format(time.RFC3339),
+		}},
+	}
 }
 
 func normalizeMiniMaxCodeQuota(body []byte, region string, now time.Time) (pluginapi.QuotaFetchResponse, bool, error) {
-	var decoded struct {
-		ModelRemains []miniMaxCodeQuotaRemain `json:"model_remains"`
-		Data         *struct {
-			ModelRemains []miniMaxCodeQuotaRemain `json:"model_remains"`
-		} `json:"data"`
-	}
-	if json.Unmarshal(body, &decoded) != nil {
+	var root map[string]any
+	if json.Unmarshal(body, &root) != nil {
 		return pluginapi.QuotaFetchResponse{}, false, errors.New("MiniMax Code returned an invalid usage response")
 	}
-	items := decoded.ModelRemains
-	if len(items) == 0 && decoded.Data != nil {
-		items = decoded.Data.ModelRemains
+	items, _ := root["model_remains"].([]any)
+	if len(items) == 0 {
+		data := miniMaxCodeAsMap(root["data"])
+		if data != nil {
+			items, _ = data["model_remains"].([]any)
+		}
 	}
 	groups := make([]pluginapi.QuotaGroup, 0)
-	for _, entry := range items {
+	for _, raw := range items {
+		row := miniMaxCodeAsMap(raw)
+		if row == nil {
+			continue
+		}
+		entry := miniMaxCodeQuotaRemainFromMap(row)
 		name := strings.TrimSpace(entry.ModelName)
 		if name == "" {
 			name = "MiniMax"
-		}
-		if miniMaxCodeQuotaZeroEntry(entry) {
-			continue
 		}
 		buckets := make([]pluginapi.QuotaBucket, 0, 2)
 		if bucket, ok := miniMaxCodeQuotaBucket("rolling", entry.StartTime, entry.EndTime, entry.RemainsTime, entry.IntervalStatus, entry.IntervalTotal, entry.IntervalUsage, entry.IntervalPercent, entry.IntervalUsedPercent, entry.IntervalTotalPercent, false, now); ok {
@@ -461,27 +640,76 @@ func normalizeMiniMaxCodeQuota(body []byte, region string, now time.Time) (plugi
 		groups = append(groups, pluginapi.QuotaGroup{DisplayName: name, Buckets: buckets})
 	}
 	response := pluginapi.QuotaFetchResponse{
-		Subscription: &pluginapi.QuotaSubscription{Plan: "MiniMax Code M Plan", TierName: miniMaxCodeRegionName(region)},
+		Subscription: &pluginapi.QuotaSubscription{Plan: "MiniMax Code M Plan", TierName: miniMaxCodeRegionName(region), TierID: "minimax"},
 		Groups:       groups,
 	}
 	return response, len(groups) > 0, nil
 }
 
-func miniMaxCodeQuotaZeroEntry(entry miniMaxCodeQuotaRemain) bool {
-	status := func(v *float64) float64 {
-		if v == nil {
-			return 0
-		}
-		return *v
+func miniMaxCodeQuotaRemainFromMap(row map[string]any) miniMaxCodeQuotaRemain {
+	return miniMaxCodeQuotaRemain{
+		ModelName:            miniMaxCodeFirstString(row, "model_name"),
+		StartTime:            miniMaxCodeQuotaNumberFromMap(row, "start_time"),
+		EndTime:              miniMaxCodeQuotaNumberFromMap(row, "end_time"),
+		RemainsTime:          miniMaxCodeQuotaNumberFromMap(row, "remains_time"),
+		IntervalStatus:       miniMaxCodeQuotaNumberFromMap(row, "current_interval_status"),
+		IntervalTotal:        miniMaxCodeQuotaNumberFromMap(row, "current_interval_total_count"),
+		IntervalUsage:        miniMaxCodeQuotaNumberFromMap(row, "current_interval_usage_count"),
+		IntervalPercent:      miniMaxCodeQuotaPercentFromMap(row, "current_interval_remaining_percent"),
+		IntervalUsedPercent:  miniMaxCodeQuotaPercentFromMap(row, "current_interval_used_percent"),
+		IntervalTotalPercent: miniMaxCodeQuotaPercentFromMap(row, "current_interval_total_percent"),
+		WeeklyStatus:         miniMaxCodeQuotaNumberFromMap(row, "current_weekly_status"),
+		WeeklyStartTime:      miniMaxCodeQuotaNumberFromMap(row, "weekly_start_time"),
+		WeeklyTotal:          miniMaxCodeQuotaNumberFromMap(row, "current_weekly_total_count"),
+		WeeklyUsage:          miniMaxCodeQuotaNumberFromMap(row, "current_weekly_usage_count"),
+		WeeklyPercent:        miniMaxCodeQuotaPercentFromMap(row, "current_weekly_remaining_percent"),
+		WeeklyUsedPercent:    miniMaxCodeQuotaPercentFromMap(row, "current_weekly_used_percent"),
+		WeeklyTotalPercent:   miniMaxCodeQuotaPercentFromMap(row, "current_weekly_total_percent"),
+		WeeklyEndTime:        miniMaxCodeQuotaNumberFromMap(row, "weekly_end_time"),
+		WeeklyRemainsTime:    miniMaxCodeQuotaNumberFromMap(row, "weekly_remains_time"),
+		WeeklyBoostPermille:  miniMaxCodeQuotaNumberFromMap(row, "weekly_boost_permille"),
 	}
-	value := func(v *float64) float64 {
-		if v == nil {
-			return 0
+}
+
+func miniMaxCodeQuotaNumberFromMap(row map[string]any, keys ...string) *float64 {
+	for _, key := range keys {
+		raw, ok := row[key]
+		if !ok || raw == nil {
+			continue
 		}
-		return *v
+		if value, ok := miniMaxCodeQuotaNumber(raw); ok {
+			return &value
+		}
 	}
-	return status(entry.IntervalStatus) == 3 && status(entry.WeeklyStatus) == 3 &&
-		value(entry.IntervalTotal) == 0 && value(entry.WeeklyTotal) == 0
+	return nil
+}
+
+func miniMaxCodeQuotaPercentFromMap(row map[string]any, keys ...string) *float64 {
+	for _, key := range keys {
+		raw, ok := row[key]
+		if !ok || raw == nil {
+			continue
+		}
+		if text, ok := raw.(string); ok {
+			raw = strings.TrimSuffix(strings.TrimSpace(text), "%")
+		}
+		if value, ok := miniMaxCodeQuotaNumber(raw); ok {
+			return &value
+		}
+	}
+	return nil
+}
+
+func miniMaxCodeQuotaNumber(raw any) (float64, bool) {
+	if text, ok := raw.(string); ok {
+		text = strings.TrimSpace(text)
+		if text == "" {
+			return 0, false
+		}
+		value, err := strconv.ParseFloat(text, 64)
+		return value, err == nil && !math.IsNaN(value) && !math.IsInf(value, 0)
+	}
+	return miniMaxCodeAsNumber(raw)
 }
 
 func miniMaxCodeQuotaBucket(window string, startMs, endMs, remainsMs, status, total, usage, percent, usedPercent, totalPercent *float64, weekly bool, now time.Time) (pluginapi.QuotaBucket, bool) {
@@ -496,8 +724,7 @@ func miniMaxCodeQuotaBucket(window string, startMs, endMs, remainsMs, status, to
 	var description string
 	switch {
 	case statusValue == 3:
-		fraction = 1
-		description = "Unlimited"
+		return pluginapi.QuotaBucket{}, false
 	case statusValue == 2:
 		fraction = 0
 		description = "0 remaining"
