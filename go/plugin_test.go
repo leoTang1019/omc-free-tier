@@ -87,6 +87,19 @@ func resetPluginState() {
 	denials = map[string]map[string]modelDenial{}
 	denialsLoaded = false
 	denialMu.Unlock()
+	miniMaxCodeLoginMu.Lock()
+	miniMaxCodeLoginSessions = map[string]*miniMaxCodeLoginSession{}
+	miniMaxCodeLoginMu.Unlock()
+	miniMaxCodeRefreshMu.Lock()
+	miniMaxCodeRefreshFlights = map[string]*miniMaxCodeRefreshFlight{}
+	miniMaxCodeSpentRefresh = map[string]map[string]miniMaxCodeCredential{}
+	miniMaxCodeRefreshMu.Unlock()
+	miniMaxCodeModelsMu.Lock()
+	miniMaxCodeModelsCache = map[string]miniMaxCodeModelCacheEntry{}
+	miniMaxCodeModelsMu.Unlock()
+	miniMaxCodeGateMu.Lock()
+	miniMaxCodeGates = map[string]*miniMaxCodeGate{}
+	miniMaxCodeGateMu.Unlock()
 	resetConversationKeyCache()
 	_ = configure(nil)
 }
@@ -543,10 +556,13 @@ func TestModelsComeFromTheProductConfig(t *testing.T) {
 	for _, m := range out.Models {
 		ids = append(ids, m.ID)
 	}
-	if strings.Join(ids, ",") != "glm-5.3,plain-1" {
+	if strings.Join(ids, ",") != "workbuddy/glm-5.3,workbuddy/plain-1" {
 		t.Fatalf("models = %v", ids)
 	}
 	glm := out.Models[0]
+	if glm.DisplayName != "WorkBuddy · GLM-5.3" || glm.Name != "GLM-5.3" {
+		t.Fatalf("qualified model = %+v", glm)
+	}
 	if glm.ContextLength != 1000000 || glm.OutputTokenLimit != 32000 || glm.Thinking == nil {
 		t.Fatalf("glm = %+v", glm)
 	}
@@ -717,7 +733,7 @@ func TestChannelRefusalLeavesCredentialSelectionToCPA(t *testing.T) {
 	}
 	_, err := execute(req, sender)
 	var detail *pluginabi.Error
-	if !errors.As(err, &detail) || detail.Code != "forbidden" || detail.HTTPStatus != 403 || detail.CredentialScoped || detail.Retryable || chats != 1 {
+	if !errors.As(err, &detail) || detail.Code != pluginabi.ErrorCodeRequestScoped || detail.HTTPStatus != 400 || detail.CredentialScoped || detail.Retryable || chats != 1 {
 		t.Fatalf("first dispatch: calls=%d, err=%v", chats, err)
 	}
 	// Only a new host dispatch may try another credential, even with the same lifecycle ID.
@@ -743,7 +759,7 @@ func TestExecutePreservesRefusalInOKResponse(t *testing.T) {
 		}}
 		_, err := execute(pluginapi.ExecutorRequest{Model: "glm-5.3", Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`), StorageJSON: testCredential(siteWorkBuddy)}, sender)
 		var detail *pluginabi.Error
-		if !errors.As(err, &detail) || detail.Code != "forbidden" || !strings.Contains(detail.Message, "upstream HTTP 200") || !strings.Contains(detail.Message, "trace-123") {
+		if !errors.As(err, &detail) || detail.Code != pluginabi.ErrorCodeRequestScoped || detail.HTTPStatus != http.StatusBadRequest || !strings.Contains(detail.Message, "upstream HTTP 200") || !strings.Contains(detail.Message, "trace-123") {
 			t.Fatalf("unexpected refusal for %q: %#v", raw, err)
 		}
 	}
@@ -773,7 +789,7 @@ func TestStreamRefusalAfterContentStopsDelivery(t *testing.T) {
 data: {"code":11128,"msg":"Illegal API invocation from an unapproved channel","usage":{"credit":"0"}}
 
 `))
-	if pump.deliver(frames) || emitted != 1 || detail == nil || detail.Code != "forbidden" {
+	if pump.deliver(frames) || emitted != 1 || detail == nil || detail.Code != pluginabi.ErrorCodeRequestScoped {
 		t.Fatalf("emitted %d frames, detail = %#v", emitted, detail)
 	}
 }
@@ -940,8 +956,8 @@ func TestStreamWithoutSSEEvents(t *testing.T) {
 		body   string
 		status int
 	}{
-		{`{"code":11128,"msg":"channel refused"}`, 403},
-		{"  {\n\n\"code\":11128,\"msg\":\"data: refused\"}\n\n", 403},
+		{`{"code":11128,"msg":"channel refused"}`, 400},
+		{"  {\n\n\"code\":11128,\"msg\":\"data: refused\"}\n\n", 400},
 		{": heartbeat\n\ndata: [DONE]\n\n", 502},
 		{"", 502},
 	} {
@@ -955,7 +971,7 @@ func TestStreamWithoutSSEEvents(t *testing.T) {
 		p := streamPump{reply: upstreamResponse{credential: testAccount(t), status: 200}}
 		_, err := p.first()
 		var detail *pluginabi.Error
-		if !errors.As(err, &detail) || detail.HTTPStatus != tc.status || (tc.status == 403 && detail.Code != "forbidden") {
+		if !errors.As(err, &detail) || detail.HTTPStatus != tc.status || (tc.status == 400 && detail.Code != pluginabi.ErrorCodeRequestScoped) {
 			t.Errorf("%q: got %v, want %d", tc.body, err, tc.status)
 		}
 	}
@@ -977,7 +993,7 @@ func TestStreamWithoutSSEEvents(t *testing.T) {
 	p := streamPump{reply: upstreamResponse{credential: testAccount(t), status: 200}}
 	_, err := p.first()
 	var detail *pluginabi.Error
-	if !errors.As(err, &detail) || detail.HTTPStatus != http.StatusForbidden || detail.Code != "forbidden" || reads <= 8 {
+	if !errors.As(err, &detail) || detail.HTTPStatus != http.StatusBadRequest || detail.Code != pluginabi.ErrorCodeRequestScoped || reads <= 8 {
 		t.Fatalf("fragmented JSON refusal: reads=%d err=%#v", reads, err)
 	}
 }
@@ -1065,7 +1081,7 @@ func TestExecuteStreamRejectsARefusalInsideAnOKStream(t *testing.T) {
 		t.Fatal("stream pump did not finish")
 	}
 	var perr *pluginabi.Error
-	if !errors.As(err, &perr) || perr.HTTPStatus != http.StatusForbidden || perr.Code != "forbidden" {
+	if !errors.As(err, &perr) || perr.HTTPStatus != http.StatusBadRequest || perr.Code != pluginabi.ErrorCodeRequestScoped {
 		t.Fatalf("err = %#v", err)
 	}
 }
@@ -1150,7 +1166,7 @@ func TestExcludedModelsAreNeverAdvertised(t *testing.T) {
 	for _, m := range models.Models {
 		ids = append(ids, m.ID)
 	}
-	if strings.Join(ids, ",") != "gpt-5.5" {
+	if strings.Join(ids, ",") != "workbuddy-ai/gpt-5.5" {
 		t.Fatalf("models = %v", ids)
 	}
 	// A client that still asks for an excluded model (CPA may hold a cached
@@ -1164,7 +1180,7 @@ func TestExcludedModelsAreNeverAdvertised(t *testing.T) {
 	}
 	// The shipped fallback list honours the same configuration.
 	for _, m := range staticModels().Models {
-		if m.ID == "gpt-6-luna" {
+		if trimModelPrefix(m.ID) == "gpt-6-luna" {
 			t.Fatal("the static list still advertises an excluded model")
 		}
 	}
@@ -1325,7 +1341,7 @@ func TestOfflineModelCannotReturnViaFallback(t *testing.T) {
 		t.Fatalf("want one config read and one chat, got %d", sender.count())
 	}
 	out, err := modelsForAuth(pluginapi.AuthModelRequest{StorageJSON: req.StorageJSON}, sender)
-	if err != nil || len(out.Models) != 1 || out.Models[0].ID != "auto" {
+	if err != nil || len(out.Models) != 1 || out.Models[0].ID != "workbuddy/auto" {
 		t.Fatalf("offline model still advertised: %v %v", out, err)
 	}
 }
@@ -1360,7 +1376,7 @@ func TestAModelThePlanRefusesIsHiddenAndNotRetried(t *testing.T) {
 	for _, m := range models.Models {
 		ids = append(ids, m.ID)
 	}
-	if strings.Join(ids, ",") != "gpt-5.5" {
+	if strings.Join(ids, ",") != "workbuddy-ai/gpt-5.5" {
 		t.Fatalf("models = %v", ids)
 	}
 	_, err = execute(pluginapi.ExecutorRequest{Model: "gpt-6.1-sol", Payload: body, StorageJSON: storage}, sender)
@@ -1451,7 +1467,7 @@ func TestAMidStreamRefusalClosesWithItsStatus(t *testing.T) {
 		if detail == nil {
 			t.Fatal("the stream was closed without an error_detail")
 		}
-		if detail.HTTPStatus != http.StatusForbidden || detail.Code != "forbidden" {
+		if detail.HTTPStatus != http.StatusBadRequest || detail.Code != pluginabi.ErrorCodeRequestScoped {
 			t.Fatalf("detail = %d %s", detail.HTTPStatus, detail.Code)
 		}
 	default:

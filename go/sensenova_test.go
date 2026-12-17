@@ -116,8 +116,11 @@ func TestSenseNovaModelsFilterAndNormalize(t *testing.T) {
 	if resp.Provider != senseNovaProvider || len(resp.Models) != 2 {
 		t.Fatalf("response = %+v", resp)
 	}
-	if resp.Models[0].ID != "deepseek-flash" || resp.Models[1].ID != "sensenova-6.9-flash" {
+	if resp.Models[0].ID != "sensenova/deepseek-flash" || resp.Models[1].ID != "sensenova/sensenova-6.9-flash" {
 		t.Fatalf("model order = %+v", resp.Models)
+	}
+	if resp.Models[0].DisplayName != "SenseNova · DeepSeek V4.1 Flash" || resp.Models[1].DisplayName != "SenseNova 6.9 Flash" {
+		t.Fatalf("display names = %q, %q", resp.Models[0].DisplayName, resp.Models[1].DisplayName)
 	}
 	flash := resp.Models[1]
 	if flash.ContextLength != 1_048_576 || flash.MaxCompletionTokens != 393_216 {

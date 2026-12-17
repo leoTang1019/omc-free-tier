@@ -14,7 +14,7 @@
 
 Live sign-in and chat are not covered by an offline test. The unit tests drive
 upstream calls through fake senders, so the request and response shapes are
-checked, but live OAuth for WorkBuddy / OpenCode Zen and live API-key calls for
+checked, but live OAuth for WorkBuddy / MiniMax Code / OpenCode Zen and live API-key calls for
 SenseNova still need real accounts. Verify against your own accounts before
 relying on a build, and report what you observe.
 
@@ -29,24 +29,45 @@ plugins:
   configs:
     omc-free-tier:
       enabled: true
-      max_concurrency: 3
-      app_version: 5.9.3
-      cli_version: 2.165.0
+      max_concurrency: 2
+      intl_max_concurrency: 1
+      app_version: 5.13.1
+      cli_version: 2.185.0
+      intl_app_version: 5.12.5
+      intl_cli_version: 2.181.0
       # workbuddy (default) or workbuddy-ai. Only a fallback: a login request that
       # names an entry picks that entry's build.
       site: workbuddy
+      # Prefix every advertised model ID and display name with its provider
+      # instance (workbuddy/glm-5.3, sensenova/glm-5.3, OpenCode Zen · Big Pickle)
+      # so Codex can distinguish and select the same model from different
+      # providers. Set false to keep the original unprefixed IDs and names.
+      provider_model_prefix: true
       # Model ids this plugin never advertises. WorkBuddy's product config lists
       # models an account's plan does not include, and that is only learned by
       # being refused. Naming them here keeps CPA from routing those models to
       # this credential at all, which matters when the credential has the highest
       # priority and no other provider serves the model.
       exclude_models: []
+      # Keep enabled unless you have a reason to send coding-agent system
+      # templates byte-for-byte. This only rewrites known 11128 fingerprints.
+      sanitize_fingerprints: true
       # exclude_models: [gpt-6-luna, gemini-3.8-flash]
       # Provider instances disabled at routing time. Credentials and settings stay
       # intact; disabled providers publish no models and reject execution.
       disabled_providers: []
-      # Provider-scoped model ids disabled at routing time (provider:model).
+      # Provider-scoped catalogue model ids disabled at routing time
+      # (provider:model, using the bare upstream id even when model ids are
+      # provider-qualified).
       disabled_models: []
+      # Optional WorkBuddy admission guard. Start conservatively; raise only if
+      # normal traffic is being delayed. 0 means no request/token-per-minute cap.
+      risk_control:
+        enabled: false
+        max_global_concurrency: 6
+        max_rpm: 20
+        max_tpm: 120000
+        jitter_milliseconds: 1500
       # Optional server-side automation (off by default). See docs/AUTOMATION.md.
       automation:
         enabled: false
@@ -66,6 +87,11 @@ plugins:
         max_concurrency: 1
         base_url: https://token.sensenova.cn/v1
         exclude_models: []
+      minimax_code:
+        max_concurrency: 2
+        region: cn
+        base_url: ""
+        exclude_models: []
 ```
 
 The optional automation scheduler (check-in, task-center claiming, growth rewards, and
@@ -73,7 +99,7 @@ the management API) is documented in [AUTOMATION.md](AUTOMATION.md).
 
 The plugin also registers an authenticated **OMC Free Tier 控制台** page in CPA's
 plugin pages sidebar (`/v0/resource/plugins/omc-free-tier/automation`). It manages
-multiple WorkBuddy / WorkBuddy AI OAuth accounts, multiple SenseNova API keys, the
+multiple WorkBuddy / WorkBuddy AI / MiniMax Code OAuth accounts, multiple SenseNova API keys, the
 single OpenCode Zen Free keyless credential, per-provider enable/disable switches,
 per-model enable/disable switches, provider settings, and the WorkBuddy automation
 scheduler. Provider and model switches update `disabled_providers` and
@@ -156,7 +182,7 @@ macOS and Windows on both amd64 and arm64 are built by the release workflow when
 
 ## Sign in and account setup
 
-The plugin registers three OAuth-style login cards. SenseNova is intentionally not
+The plugin registers five OAuth-style login cards. SenseNova is intentionally not
 one of them because it uses API-key credentials:
 
 | Entry identifier | Service | API host / behaviour |
@@ -164,11 +190,16 @@ one of them because it uses API-key credentials:
 | `workbuddy` | WorkBuddy (China) | `https://copilot.tencent.com` |
 | `workbuddy-ai` | WorkBuddy AI (international) | `https://www.workbuddy.ai` |
 | `opencode-zen-free` | OpenCode Zen Free | Keyless; first poll returns the public credential |
+| `minimax-code` | MiniMax Code (China) | `https://agent.minimax.cn` device-code OAuth |
+| `minimax-code-global` | MiniMax Code (Global) | `https://agent.minimax.io` device-code OAuth |
 
 The China WorkBuddy card carries WorkBuddy's mark, the international card carries
-CodeBuddy's mark, and OpenCode Zen uses its own mark. WorkBuddy's two entries share
+CodeBuddy's mark, OpenCode Zen uses its own mark, and both MiniMax Code cards use
+MiniMax's mark. WorkBuddy's two entries share
 the `"type": "workbuddy"` credential and executor. OpenCode Zen stores its own
-`"type": "opencode-zen-free"` public credential. On CPA v8.0.51+, each entry renders
+`"type": "opencode-zen-free"` public credential. MiniMax Code entries share the
+`"type": "minimax-code"` credential shape and executor while recording their region
+in `region` and `oauth_provider`. On CPA v8.0.51+, each entry renders
 as a card with its own name and logo.
 
 Start a login through CPA's shared OAuth endpoint, which is the one plugin providers
@@ -178,13 +209,15 @@ use:
 GET /v8/management/oauth/auth-url?provider=workbuddy
 GET /v8/management/oauth/auth-url?provider=workbuddy-ai
 GET /v8/management/oauth/auth-url?provider=opencode-zen-free
+GET /v8/management/oauth/auth-url?provider=minimax-code
+GET /v8/management/oauth/auth-url?provider=minimax-code-global
 ```
 
 The caller must supply the management key in the `Authorization: Bearer ...`
 header. Do not put the key in a URL. Use the URL returned by CPA to complete the
 sign-in in the browser. A request without that header cannot initiate a flow.
 Public plugin resources serve only the static `logo.png`, `workbuddy.svg`,
-`codebuddy-color.svg`, `zen.png`, `sensenova.png`, `omc.json` assets and the
+`codebuddy-color.svg`, `zen.png`, `sensenova.png`, `minimax.png`, `omc.json` assets and the
 management console page resources; other paths answer 404 and a non-GET request
 answers 405. Public resources never call host callbacks or start a login.
 
@@ -349,12 +382,67 @@ Signing in again replaces that one file. There is no personal free-tier account.
   `opencode_version` (default 2.2.5, never downgraded below the updater's answer),
   and `exclude_models`.
 
+## MiniMax Code OAuth accounts
+
+MiniMax Code signs in with the public `mcode-public` OAuth client using the device
+code + PKCE S256 flow. `minimax-code` signs in to China
+(`https://account.minimax.cn`) and `minimax-code-global` signs in to the
+international site (`https://account.minimax.io`). The plugin's account hosts are
+`agent.minimax.cn` / `agent.minimax.io` for inference and model discovery, and
+`www.minimaxi.com` / `platform.minimax.io` for M Plan usage.
+
+1. Start the OAuth flow from the MiniMax Code card or
+   `GET /v8/management/oauth/auth-url?provider=minimax-code` (or
+   `minimax-code-global`).
+2. Open the returned verification page and approve the displayed code. The device
+   flow uses `expired_in`/`expires_in` and both polling variants (a standard
+   `device_code` or MiniMax's `user_code` form). Pending, `slow_down`, `denied` and
+   `expired` states map onto CPA's normal OAuth polling.
+3. On success the credential is saved as `"type": "minimax-code"` with `access`,
+   `refresh`, `expires`, `region` and `oauth_provider`. Refresh tokens are
+   single-use; concurrent refreshes for one credential share one exchange and a
+   spent-token replay cache prevents a stale host snapshot from rotating it twice.
+   `invalid_grant` asks for a new sign-in.
+4. Model discovery calls
+   `GET <agent>/mavis/api/v1/models?region=cn|en&buildEnv=prod`, reads the
+   `providers[providerId=minimax].config` snapshot, filters media-only models, and
+   falls back to the built-in chat catalogue when discovery is unavailable.
+5. Execution sends the translated request to
+   `POST <agent>/mavis/api/v1/llm/v1/messages` with `Authorization: Bearer …`,
+   the placeholder `x-api-key: sk-xxx`, `anthropic-version: 2023-06-01`,
+   `User-Agent: MiniMaxAgent`, `X-Mavis-Agent-Id: main`, a session id and the
+   timezone offset. OpenAI chat requests are converted to Anthropic Messages
+   (system/developer messages, images, tool definitions/results, stop sequences,
+   reasoning effort) and both JSON and SSE responses are converted back to OpenAI
+   chat chunks/completions, including `reasoning_content`, tool calls and usage.
+6. M Plan quota reads
+   `/backend/account/token_plan/remains_percent` followed by
+   `/v1/api/openplatform/coding_plan/remains` on the region's platform host; a
+   response with no readable windows still reports the plan name without inventing
+   balances. Token counting and quota reset are not supported (`501`).
+
+Configuration lives under `minimax_code`: `max_concurrency` (default 2), `region`
+(fallback `cn` or `global` when a login names no entry), optional `base_url`
+gateway override, and `exclude_models`. The account's region determines the host;
+an account's token is never sent to the other site.
+
 ## Models and routing
 
 SenseNova and OpenCode Zen use their own discovery rules described above. For
 WorkBuddy, model IDs are the ids of the build's `/v3/config`, lowercased for CPA
 routing. The plugin reads the `cli` agent's model list from that config once per
 credential and caches it for ten minutes; a lookup that misses refreshes it once.
+
+With `provider_model_prefix: true` (the default), the plugin qualifies every
+published model ID with the provider instance: `workbuddy/<id>` for the China
+build, `workbuddy-ai/<id>` for the international build, `sensenova/<id>` and
+`opencode-zen-free/<id>`. The display name is prefixed with the human provider
+label (`WorkBuddy`, `WorkBuddy AI`, `SenseNova`, `OpenCode Zen`), unless the
+name already starts with that label. This keeps duplicate models such as
+`glm-5.3` from WorkBuddy, WorkBuddy AI and SenseNova as separate picker entries
+with separate routing. Executors strip the provider tag, and an outer CPA auth
+prefix if present, before resolving the upstream catalogue key. Set
+`provider_model_prefix: false` to publish bare IDs and display names again.
 
 - Context limits, output limits, image support and reasoning levels come from the
   config. A model whose config names no levels but does reason is advertised with
@@ -373,7 +461,9 @@ credential and caches it for ten minutes; a lookup that misses refreshes it once
   build ships sixteen (its Default/Fast/Balanced/Primary/Deep tiers plus GPT,
   Gemini, GLM, Hy3, Kimi and MiniMax).
 - A `vendor/model` prefix is trimmed before lookup, so a prefixed ID resolves to the
-  same entry.
+  same entry. The plugin's own provider tag (`sensenova/glm-5.3`) is also stripped,
+  including beneath a CPA auth prefix (`auth/sensenova/glm-5.3`); the remaining
+  model key is matched against the upstream catalogue.
 - A model WorkBuddy refuses as not included in the account's plan — the
   international build answers `model [gpt-6.1-sol] is not allowed for user type
   [personal_free_user]` for a model its own config lists — is dropped from that
@@ -516,9 +606,10 @@ CPA's routing policy and whether streaming output has already started.
 | `401` | `401`, sign-in expired, sign in again |
 | `402` | `402`, credits are spent |
 | Code `11128` with `first message is not system prompt` | `400`, code `request_scoped` |
-| Other `11128` responses, including an unapproved channel | `403`, code `forbidden` |
-| Code `11133` (invalid parameters) or `11159` (invalid thinking signature) | `400`, code `request_scoped`; no automatic replay or signature fabrication |
-| Code `11140` (account restricted) | `403`, code `restricted`, credential-scoped |
+| Other `11128` responses, including an unapproved channel | `400`, code `request_scoped` |
+| Codes `11101`, `11115`, `11133` (invalid request/payload/signature) and `11159` | `400`, code `request_scoped`; no automatic replay or signature fabrication |
+| Code `11140` (account restricted) | `403`, code `tos_violation`, terminal credential failure |
+| Codes `6004` and `14003` (temporary model/capacity limits) | `429`, code `transient_rate_limit`; model-scoped, with a two-hour cap on a misread reset and a 30-second default for `14003` |
 | Code `11166` (model offline) | `400`, code `unknown_model`; hidden for this account for twelve hours, including fallback lookup |
 | `403`, code `11153`, `11158` (no entitlement) | `403` with WorkBuddy's message |
 | `429`, code `14018` | `429`, rate limited, with WorkBuddy's message including when the allowance resets |
@@ -527,38 +618,26 @@ CPA's routing policy and whether streaming output has already started.
 | A `400` saying `prompt is too long` | `400`, worded as the prompt being longer than the model takes |
 | Any other `4xx` | The upstream status with WorkBuddy's message and code |
 | `5xx` | `502` |
-| Transport failure, or an unavailable upstream stream | `503` |
+| Connection-level failure before an HTTP answer | `502`, code `transient_transport`; no credential cooldown |
+| Other transport failure, or an unavailable upstream stream | `503` |
 | The caller closed the request before WorkBuddy answered (`context canceled`) | `499`, code `client_closed` |
 | WorkBuddy did not answer within the host's limit (`deadline exceeded`) | `504`, code `upstream_timeout` |
 
 CPA owns account selection, retries, cooldowns and provider fallback. A
 `request_scoped` error stops the request by default, including other providers.
-A channel refusal instead follows CPA's normal `403` policy, which may cool
-that credential for the model and try another credential or provider. The
-plugin never retries the request, switches accounts or sets host routing rules.
-
-On CPA v8.1.25, operators who want fallback without cooldown for these refusals
-can use the following **CPA** rule under `oauth` (not a plugin setting; flat
-configuration files use the top-level key `oauth-request-scoped-errors`). This
-can still try other WorkBuddy credentials before reaching a backup provider.
-
-```yaml
-oauth:
-  request-scoped-errors:
-    workbuddy:
-      - status: 403
-        match: ["(11128"]
-        action: continue
-```
+This includes channel refusals and malformed request payloads, so it does not
+cool the credential. The plugin never retries the request, switches accounts or
+sets host routing rules.
 
 The `14018` frequency limit applies to one model, not the whole credential.
 
 Other behaviour worth knowing:
 
 - A request that never got an answer is reported for what it was: `499` when the
-  caller went away, `504` when the host's time limit ran out, `503` otherwise. CPA
-  reads `499` as the client's own cancellation and does not rest the credential for
-  it, so a caller's short timeout never turns into a credential warning.
+  caller went away, `504` when the host's time limit ran out, `502 transient_transport`
+  for connection-level failures, and `503` otherwise. CPA does not turn these
+  pre-answer failures into credential warnings, so a caller's short timeout or a
+  bad proxy connection never rests a healthy account.
 - A streaming request is answered as soon as WorkBuddy's stream opens: the plugin
   spends at most two seconds looking for a refusal in the stream's first event, so a
   reasoning model's thinking is never spent before the client's headers go out.

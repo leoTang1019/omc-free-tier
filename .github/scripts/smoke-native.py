@@ -17,10 +17,12 @@ OAUTH_ENTRIES = (
     ("workbuddy", "WorkBuddy", "workbuddy.svg"),
     ("workbuddy-ai", "WorkBuddy AI", "codebuddy-color.svg"),
     ("opencode-zen-free", "OpenCode Zen Free", "zen.png"),
+    ("minimax-code", "MiniMax Code", "minimax.png"),
+    ("minimax-code-global", "MiniMax Code Global", "minimax.png"),
 )
 OAUTH_IDENTIFIER = "workbuddy"
 EXECUTOR_PROVIDER = "sensenova"
-CREDENTIAL_PROVIDERS = ("workbuddy", "opencode-zen-free", "sensenova")
+CREDENTIAL_PROVIDERS = ("workbuddy", "opencode-zen-free", "sensenova", "minimax-code")
 # Served artwork is compared against the embedded sources, so a stale or
 # swapped deployment cannot pass. Provider marks may be SVG or PNG.
 ASSETS = (
@@ -29,6 +31,7 @@ ASSETS = (
     ("codebuddy-color.svg", "image/svg+xml"),
     ("zen.png", "image/png"),
     ("sensenova.png", "image/png"),
+    ("minimax.png", "image/png"),
 )
 
 
@@ -110,14 +113,14 @@ def smoke(library, version, descriptor):
                 raise ValueError("native OAuth entry is missing a display name or logo")
             if entry["name"] != expected_name or not entry["logo"].endswith("/" + expected_asset):
                 raise ValueError(f"native OAuth entry {entry.get('identifier')} has the wrong name or logo")
-        if len({entry["logo"] for entry in entries}) != len(entries):
-            raise ValueError("native OAuth entries must not share one logo")
+        if len({entry["logo"] for entry in entries}) != len(entries) - 1:
+            raise ValueError("native OAuth entries must keep distinct provider-family logos")
         for method in ("executor.identifier", "quota.identifier"):
             if rpc(method, {}).get("identifier") != EXECUTOR_PROVIDER:
                 raise ValueError(f"native {method} must name the API-key provider {EXECUTOR_PROVIDER}")
         management = rpc("management.register", {})
         resources = management["resources"]
-        expected_resources = ["/logo.png", "/workbuddy.svg", "/codebuddy-color.svg", "/zen.png", "/sensenova.png", "/omc.json", "/automation", "/automation.css", "/automation.js"]
+        expected_resources = ["/logo.png", "/workbuddy.svg", "/codebuddy-color.svg", "/zen.png", "/sensenova.png", "/minimax.png", "/omc.json", "/automation", "/automation.css", "/automation.js"]
         if [entry["path"] for entry in resources] != expected_resources:
             raise ValueError("native public resources must declare exactly the expected assets and automation console")
         menus = {entry["path"]: entry.get("menu", "") for entry in resources}

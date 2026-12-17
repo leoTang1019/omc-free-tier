@@ -549,14 +549,44 @@ func offerable(models []zenModel) []zenModel {
 	return out
 }
 
-// modelPrefix matches a provider prefix a client may put on a model id.
-var modelPrefix = regexp.MustCompile(`^[a-z0-9-]+/(.+)$`)
+// modelPrefixSegment matches one provider prefix segment a client may put on a
+// model id.
+var modelPrefixSegment = regexp.MustCompile(`^[a-z0-9-]+$`)
 
+var pluginModelPrefixes = map[string]struct{}{
+	"workbuddy":         {},
+	"workbuddy-ai":      {},
+	"sensenova":         {},
+	"opencode-zen-free": {},
+	"minimax-code":      {},
+}
+
+// trimModelPrefix strips a client/provider prefix from a model id before
+// upstream lookup, including the plugin's own provider tag beneath a CPA auth
+// prefix (auth/provider/model).
 func trimModelPrefix(model string) string {
-	if m := modelPrefix.FindStringSubmatch(model); m != nil {
-		return m[1]
+	first, rest, ok := strings.Cut(model, "/")
+	if !ok || rest == "" || !modelPrefixSegment.MatchString(first) {
+		return model
 	}
-	return model
+	if _, known := pluginModelPrefixes[first]; known {
+		for {
+			next, tail, nested := strings.Cut(rest, "/")
+			if !nested || tail == "" {
+				return rest
+			}
+			if _, ok := pluginModelPrefixes[next]; !ok {
+				return rest
+			}
+			rest = tail
+		}
+	}
+	if next, tail, nested := strings.Cut(rest, "/"); nested && tail != "" {
+		if _, known := pluginModelPrefixes[next]; known {
+			return tail
+		}
+	}
+	return rest
 }
 
 func firstNonEmpty(values ...string) string {

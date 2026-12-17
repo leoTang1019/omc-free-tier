@@ -359,7 +359,7 @@ func senseNovaModelResponse(models []senseNovaModel) pluginapi.ModelResponse {
 		if strings.TrimSpace(m.Key) == "" {
 			continue
 		}
-		out.Models = append(out.Models, senseNovaModelInfo(m))
+		out.Models = append(out.Models, qualifyModelInfo(senseNovaProvider, senseNovaModelInfo(m)))
 	}
 	return out
 }

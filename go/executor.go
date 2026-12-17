@@ -25,13 +25,33 @@ var gates = map[string]*credentialGate{}
 // acquire bounds simultaneous requests per credential, as WorkBuddy's plans
 // expect.
 func acquire(id string) func() {
+	return acquireGate(id, getConfig().MaxConcurrency)
+}
+
+// acquireFor keeps the China and international builds separately bounded while
+// applying one plugin-wide ceiling across all WorkBuddy credentials.
+func acquireFor(id, site string) func() {
+	cfg := getConfig()
+	local := cfg.MaxConcurrency
+	if site == siteWorkBuddyAI {
+		local = cfg.IntMaxConcurrency
+	}
+	global := acquireGate("__workbuddy_global__", cfg.RiskControl.MaxGlobalConcurrency)
+	localRelease := acquireGate(id, local)
+	return func() {
+		localRelease()
+		global()
+	}
+}
+
+func acquireGate(id string, limit int) func() {
 	gateMu.Lock()
 	g := gates[id]
 	if g == nil {
 		g = &credentialGate{cond: sync.NewCond(&gateMu)}
 		gates[id] = g
 	}
-	for g.active >= getConfig().MaxConcurrency {
+	for g.active >= limit {
 		g.cond.Wait()
 	}
 	g.active++
@@ -40,9 +60,10 @@ func acquire(id string) func() {
 }
 
 type requestPlan struct {
-	HTTP       pluginapi.HTTPRequest
-	Model      string
-	Credential credential
+	HTTP           pluginapi.HTTPRequest
+	Model          string
+	Credential     credential
+	EstimateTokens int
 }
 
 // prepareRequest turns an OpenAI chat completion into a signed WorkBuddy request.
@@ -88,14 +109,16 @@ func prepareRequest(req pluginapi.ExecutorRequest, sender httpSender) (requestPl
 		return plan, pluginabi.NewError("invalid_request", "invalid chat completion request", 400)
 	}
 	headers := http.Header{}
+	messages, _ := chat["messages"].([]any)
+	sanitizeFingerprints(messages)
 	signHeaders(spec, c, headers)
 	chatHeaders(spec, headers)
-	messages, _ := chat["messages"].([]any)
 	attend(headers, messages, sessionOf(req.Headers), c)
 	headers.Set("Content-Type", "application/json")
 	plan.HTTP = pluginapi.HTTPRequest{Method: "POST", URL: spec.Endpoint + chatPath, Headers: headers, Body: body}
 	plan.Model = m.Key
 	plan.Credential = c
+	plan.EstimateTokens = estimateTokens(chat, body)
 	return plan, nil
 }
 
@@ -118,8 +141,11 @@ func execute(req pluginapi.ExecutorRequest, sender httpSender) (executorResponse
 	if err != nil {
 		return executorResponse{}, err
 	}
-	release := acquire(req.AuthID)
+	release := acquireFor(req.AuthID, plan.Credential.Site)
 	defer release()
+	if err := admitRequest(req.AuthID, plan.EstimateTokens); err != nil {
+		return executorResponse{}, err
+	}
 	resp, err := sender.Do(plan.HTTP)
 	if err != nil {
 		return executorResponse{}, transportFailure(err)
@@ -372,7 +398,11 @@ func executeStream(req pluginapi.ExecutorRequest, callbackID, streamID string, s
 	if err != nil {
 		return nil, err
 	}
-	release := acquire(req.AuthID)
+	release := acquireFor(req.AuthID, plan.Credential.Site)
+	if err := admitRequest(req.AuthID, plan.EstimateTokens); err != nil {
+		release()
+		return nil, err
+	}
 	response, err := openHTTPStream(plan, callbackID)
 	if err != nil {
 		release()

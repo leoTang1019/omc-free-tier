@@ -104,7 +104,7 @@ func TestDisabledModelsAreFilteredAndCatalogued(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(models.Models) != 1 || models.Models[0].ID != "deepseek-flash" {
+	if len(models.Models) != 1 || models.Models[0].ID != "sensenova/deepseek-flash" {
 		t.Fatalf("SenseNova models = %+v", models.Models)
 	}
 
@@ -132,9 +132,14 @@ func TestDisabledModelsAreFilteredAndCatalogued(t *testing.T) {
 	if err := openCodeZenDisabledModelError("big-pickle"); err == nil {
 		t.Fatal("disabled OpenCode Zen model was not rejected")
 	}
+	for _, id := range []string{"opencode-zen-free/big-pickle", "auth/opencode-zen-free/big-pickle"} {
+		if err := openCodeZenDisabledModelError(id); err == nil {
+			t.Fatalf("disabled OpenCode Zen model %q was not rejected", id)
+		}
+	}
 	for _, reg := range combinedStaticModels().Registrations {
 		for _, model := range reg.Models {
-			if modelDisabled(reg.Provider, model.ID) {
+			if modelDisabled(reg.Provider, trimModelPrefix(model.ID)) {
 				t.Fatalf("static models still advertise disabled model %s/%s", reg.Provider, model.ID)
 			}
 		}
@@ -157,7 +162,7 @@ func TestDisabledModelsAreFilteredAndCatalogued(t *testing.T) {
 	if err := json.Unmarshal(resp.Body, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Providers) != 4 {
+	if len(catalog.Providers) != 5 {
 		t.Fatalf("catalog providers = %+v", catalog.Providers)
 	}
 	byID := map[string]consoleProviderModels{}
@@ -172,6 +177,9 @@ func TestDisabledModelsAreFilteredAndCatalogued(t *testing.T) {
 	}
 	if !providerModelDisabled(byID["opencode-zen-free"], "big-pickle") {
 		t.Fatal("OpenCode Zen catalog did not include disabled model")
+	}
+	if len(byID[miniMaxCodeProvider].Models) == 0 || byID[miniMaxCodeProvider].Name != miniMaxCodeDisplayName {
+		t.Fatalf("MiniMax Code catalog = %+v", byID[miniMaxCodeProvider])
 	}
 
 	res, _ = handleMethod("management.handle", mustJSON(t, map[string]any{

@@ -52,6 +52,7 @@ func handleConsoleManagement(req pluginapi.ManagementRequest) (pluginapi.Managem
 			consoleWorkBuddyProvider(siteWorkBuddyAI, "WorkBuddy AI"),
 			consoleSenseNovaProvider(),
 			consoleOpenCodeZenProvider(),
+			consoleMiniMaxCodeProvider(),
 		},
 	}), nil
 }
@@ -237,6 +238,71 @@ func consoleOpenCodeZenProvider() consoleProviderModels {
 		ID:      opencodezen.Provider(),
 		Name:    "OpenCode Zen Free",
 		Enabled: providerEnabled(opencodezen.Provider()),
+		Models:  models,
+	}
+}
+
+func consoleMiniMaxCodeProvider() consoleProviderModels {
+	byID := make(map[string]miniMaxCodeModel)
+	for _, model := range miniMaxCodeFallbackCatalogue {
+		id := strings.ToLower(strings.TrimSpace(model.Key))
+		if id != "" {
+			byID[id] = model
+		}
+	}
+	miniMaxCodeModelsMu.Lock()
+	for _, entry := range miniMaxCodeModelsCache {
+		for _, model := range entry.models {
+			id := strings.ToLower(strings.TrimSpace(model.Key))
+			if id != "" {
+				byID[id] = model
+			}
+		}
+	}
+	miniMaxCodeModelsMu.Unlock()
+	for _, raw := range getMiniMaxCodeConfig().ExcludeModels {
+		id := strings.ToLower(strings.TrimSpace(raw))
+		if id == "" {
+			continue
+		}
+		if _, ok := byID[id]; !ok {
+			byID[id] = miniMaxCodeModel{Key: id, Name: id}
+		}
+	}
+	for _, raw := range getConfig().DisabledModels {
+		provider, model, ok := strings.Cut(raw, ":")
+		if !ok || provider != miniMaxCodeProvider || model == "" {
+			continue
+		}
+		if _, exists := byID[model]; !exists {
+			byID[model] = miniMaxCodeModel{Key: model, Name: model}
+		}
+	}
+	models := make([]consoleModelEntry, 0, len(byID))
+	for id, model := range byID {
+		disabledBy := make([]string, 0, 2)
+		if miniMaxCodeModelExcluded(id) {
+			disabledBy = append(disabledBy, "exclude_models")
+		}
+		if modelConfigDisabled(miniMaxCodeProvider, id) {
+			disabledBy = append(disabledBy, "disabled_models")
+		}
+		models = append(models, consoleModelEntry{
+			ID:             id,
+			Name:           firstNonEmpty(model.Name, model.Key, id),
+			Disabled:       len(disabledBy) > 0,
+			DisabledBy:     disabledBy,
+			ContextLength:  model.Context,
+			SupportsImages: containsFold(model.Inputs, "image"),
+			Reasoning:      model.Reasoning || len(model.Efforts) > 0,
+			Efforts:        append([]string(nil), model.Efforts...),
+		})
+	}
+	sortConsoleModels(models)
+	return consoleProviderModels{
+		ID:      miniMaxCodeProvider,
+		Name:    miniMaxCodeDisplayName,
+		Enabled: providerEnabled(miniMaxCodeProvider),
 		Models:  models,
 	}
 }

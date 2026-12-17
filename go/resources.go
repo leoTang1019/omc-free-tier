@@ -34,6 +34,10 @@ const zenMark = "zen.png"
 // account-management surfaces. SenseNova uses API-key auth files, not OAuth.
 const senseNovaMark = "sensenova.png"
 
+// minimaxMark is MiniMax's official square mark, used by both MiniMax Code
+// OAuth sign-in cards.
+const minimaxMark = "minimax.png"
+
 // aiLogo is the international build's card. It carries CodeBuddy's mark, because
 // that build's own assets are served from CodeBuddy's hosts.
 const aiLogo = "codebuddy-color.svg"
@@ -53,6 +57,9 @@ var zenLogoPNG []byte
 //go:embed assets/sensenova.png
 var senseNovaLogoPNG []byte
 
+//go:embed assets/minimax.png
+var minimaxLogoPNG []byte
+
 //go:embed assets/automation-ui.html
 var automationPageHTML []byte
 
@@ -69,7 +76,7 @@ func resourceAssetURL(name string) string {
 	switch name {
 	case pluginLogo, workbuddyMark, aiLogo:
 		return publicAssetBaseURL + name
-	case zenMark, senseNovaMark:
+	case zenMark, senseNovaMark, minimaxMark:
 		return publicAssetBaseURL + name
 	default:
 		return ""
@@ -96,6 +103,9 @@ func handleManagementResource(req pluginapi.ManagementRequest) (pluginapi.Manage
 		contentType = "image/png"
 	case resourcePrefix + "/" + senseNovaMark:
 		body = senseNovaLogoPNG
+		contentType = "image/png"
+	case resourcePrefix + "/" + minimaxMark:
+		body = minimaxLogoPNG
 		contentType = "image/png"
 	case omcResourcePath:
 		body = []byte(omcDescriptorJSON)

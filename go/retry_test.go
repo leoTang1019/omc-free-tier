@@ -174,23 +174,61 @@ func TestWorkBuddyErrorScopes(t *testing.T) {
 		scope  string
 	}{
 		{`{"code":"11128","msg":"first message is not system prompt"}`, 400, "request_scoped"},
-		{`{"code":11128,"msg":"unknown refusal"}`, 403, "forbidden"},
-		{`{"code":11128}`, 403, "forbidden"},
+		{`{"code":11128,"msg":"unknown refusal"}`, 400, "request_scoped"},
+		{`{"code":11128}`, 400, "request_scoped"},
 		{`{"error":{"internal_code":11128,"message":"First message is not system prompt."}}`, 400, "request_scoped"},
-		{`{"code":11140,"msg":"account restricted"}`, 403, "restricted"},
+		{`{"code":11140,"msg":"account restricted"}`, 403, "tos_violation"},
 		{`{"error":{"code":"400001","internal_code":"11159","message":"invalid signature"}}`, 400, "request_scoped"},
 		{`{"code":11133,"msg":"Invalid request parameters"}`, 400, "request_scoped"},
+		{`{"code":11101,"msg":"invalid authentication credentials"}`, 400, "request_scoped"},
+		{`{"code":11115,"msg":"invalid request payload"}`, 400, "request_scoped"},
 		{`{"code":11133,"error":{"internal_code":11159,"message":"invalid signature"}}`, 400, "request_scoped"},
 	} {
 		err := upstreamResponse{credential: testAccount(t), status: 200}.httpFailure([]byte(tc.body))
 		var detail *pluginabi.Error
-		if !errors.As(err, &detail) || detail.Code != tc.scope || detail.HTTPStatus != tc.status || detail.CredentialScoped != (tc.scope == "restricted") || detail.Retryable {
+		if !errors.As(err, &detail) || detail.Code != tc.scope || detail.HTTPStatus != tc.status || detail.CredentialScoped != (tc.scope == "tos_violation") || detail.Retryable {
 			t.Errorf("%s: %#v", tc.body, err)
 			continue
 		}
 		if strings.Contains(tc.body, "11159") && !strings.Contains(detail.Message, "11159") {
 			t.Error("missing signature code")
 		}
+	}
+}
+
+func TestWorkBuddyCapacityLimitsStayModelScoped(t *testing.T) {
+	for _, tc := range []struct {
+		body    string
+		minimum int
+	}{
+		{`{"code":6004,"msg":"model capacity full, retry later"}`, 0},
+		{`{"code":14003,"msg":"temporary busy"}`, 30},
+	} {
+		err := upstreamResponse{credential: testAccount(t), status: http.StatusTooManyRequests}.httpFailure([]byte(tc.body))
+		var detail *pluginabi.Error
+		if !errors.As(err, &detail) || detail.Code != pluginabi.ErrorCodeTransientRateLimit || detail.HTTPStatus != http.StatusTooManyRequests || detail.CredentialScoped {
+			t.Fatalf("%s: %#v", tc.body, err)
+		}
+		if detail.RetryAfterSeconds < tc.minimum {
+			t.Fatalf("%s: RetryAfterSeconds = %d, want at least %d", tc.body, detail.RetryAfterSeconds, tc.minimum)
+		}
+	}
+}
+
+func TestBoundedCooldownCapsMisreadReset(t *testing.T) {
+	if got := boundedCooldown(31*24*3600, 2*time.Hour); got != 2*3600 {
+		t.Fatalf("boundedCooldown = %d", got)
+	}
+	if got := boundedCooldown(0, 2*time.Hour); got != 0 {
+		t.Fatalf("boundedCooldown = %d", got)
+	}
+}
+
+func TestTransportFailureSkipsCredentialCooldown(t *testing.T) {
+	err := transportFailure(errors.New("Post https://workbuddy.invalid/v1/chat: connection refused"))
+	var detail *pluginabi.Error
+	if !errors.As(err, &detail) || detail.Code != pluginabi.ErrorCodeTransientTransport || detail.HTTPStatus != http.StatusBadGateway {
+		t.Fatalf("transportFailure = %#v", err)
 	}
 }
 
@@ -204,7 +242,7 @@ func TestWorkBuddyChannelRefusals(t *testing.T) {
 	} {
 		err := upstreamResponse{credential: credential{Site: siteWorkBuddy}, status: 400}.httpFailure([]byte(tc.body))
 		var detail *pluginabi.Error
-		if !errors.As(err, &detail) || detail.Code != "forbidden" || detail.HTTPStatus != http.StatusForbidden || detail.CredentialScoped || detail.Retryable {
+		if !errors.As(err, &detail) || detail.Code != "request_scoped" || detail.HTTPStatus != http.StatusBadRequest || detail.CredentialScoped || detail.Retryable {
 			t.Fatalf("unexpected routing for %s: %#v", tc.body, err)
 		}
 		for _, part := range []string{"11128", tc.reason, "trace-123", "HTTP 400"} {

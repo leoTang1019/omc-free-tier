@@ -210,6 +210,17 @@ func resetHint(message string, now time.Time) int {
 	return 1
 }
 
+func boundedCooldown(seconds int, max time.Duration) int {
+	if seconds <= 0 {
+		return 0
+	}
+	limit := int(max / time.Second)
+	if limit <= 0 || seconds > limit {
+		return limit
+	}
+	return seconds
+}
+
 func (r upstreamResponse) classify(reply chunkMetadata) error {
 	c, status := r.credential, r.status
 	site, ok := siteFor(c.Site)
@@ -219,18 +230,30 @@ func (r upstreamResponse) classify(reply chunkMetadata) error {
 	code, message, requestID := reply.refusal()
 	switch code {
 	case "11128":
-		// A channel refusal does not invalidate the request for other providers.
-		// Only a known payload error justifies stopping the whole request.
 		if !strings.Contains(strings.ToLower(message), "first message is not system prompt") {
-			return pluginabi.NewError("forbidden", refusalMessage(site.Name, code, status, requestID, message), http.StatusForbidden)
+			return pluginabi.NewError(pluginabi.ErrorCodeRequestScoped, refusalMessage(site.Name, code, status, requestID, message), http.StatusBadRequest)
 		}
 		fallthrough
-	case "11133", "11159":
+	case "11101", "11115", "11133", "11159":
 		return pluginabi.NewError(pluginabi.ErrorCodeRequestScoped, refusalMessage(site.Name, code, status, requestID, message), http.StatusBadRequest)
 	case "11140":
-		failure := pluginabi.NewError("restricted", refusalMessage(site.Name, code, status, requestID, message), http.StatusForbidden)
+		// 11140 is a policy restriction, not an ordinary permission miss. CPA
+		// recognizes this 403 code as terminal, which prevents the same identity
+		// from being re-selected after the default cooldown.
+		failure := pluginabi.NewError("tos_violation", refusalMessage(site.Name, code, status, requestID, message), http.StatusForbidden)
 		failure.CredentialScoped = true
 		return failure
+	case "6004":
+		err := pluginabi.NewError(pluginabi.ErrorCodeTransientRateLimit, refusalMessage(site.Name, code, status, requestID, message), http.StatusTooManyRequests)
+		err.RetryAfterSeconds = boundedCooldown(retryHint(r.headers, message, time.Now()), 2*time.Hour)
+		return err
+	case "14003":
+		err := pluginabi.NewError(pluginabi.ErrorCodeTransientRateLimit, refusalMessage(site.Name, code, status, requestID, message), http.StatusTooManyRequests)
+		err.RetryAfterSeconds = boundedCooldown(retryHint(r.headers, message, time.Now()), 2*time.Hour)
+		if err.RetryAfterSeconds == 0 {
+			err.RetryAfterSeconds = 30
+		}
+		return err
 	case "11166":
 		denyModel(c, r.model, "")
 		return pluginabi.NewError("unknown_model", refusalMessage(site.Name, code, status, requestID, message), http.StatusBadRequest)

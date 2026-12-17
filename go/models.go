@@ -416,13 +416,13 @@ func modelInfo(m workbuddyModel) pluginapi.ModelInfo {
 	return info
 }
 
-func modelResponse(models []workbuddyModel) pluginapi.ModelResponse {
+func modelResponse(site string, models []workbuddyModel) pluginapi.ModelResponse {
 	out := pluginapi.ModelResponse{Provider: credentialProvider, Models: make([]pluginapi.ModelInfo, 0, len(models))}
 	for _, m := range models {
 		if strings.TrimSpace(m.Key) == "" {
 			continue
 		}
-		out.Models = append(out.Models, modelInfo(m))
+		out.Models = append(out.Models, qualifyModelInfo(site, modelInfo(m)))
 	}
 	return out
 }
@@ -454,7 +454,7 @@ func staticModels() pluginapi.ModelResponse {
 		}
 		kept = append(kept, m)
 	}
-	return modelResponse(kept)
+	return modelResponse(site, kept)
 }
 
 func modelsForAuth(req pluginapi.AuthModelRequest, sender httpSender) (pluginapi.ModelResponse, error) {
@@ -469,7 +469,7 @@ func modelsForAuth(req pluginapi.AuthModelRequest, sender httpSender) (pluginapi
 	if providerDisabled(c.Site) {
 		return pluginapi.ModelResponse{Provider: credentialProvider, Models: []pluginapi.ModelInfo{}}, nil
 	}
-	return modelResponse(fetchListing(sender, c, spec, false)), nil
+	return modelResponse(c.Site, fetchListing(sender, c, spec, false)), nil
 }
 
 // deniedFor is WorkBuddy refusing a model this account's plan does not include.
@@ -587,14 +587,38 @@ func offerable(c credential, models []workbuddyModel) []workbuddyModel {
 	return out
 }
 
-// modelPrefix matches a provider prefix a client may put on a model id.
-var modelPrefix = regexp.MustCompile(`^[a-z0-9-]+/(.+)$`)
+// modelPrefixSegment matches one provider prefix segment a client may put on a
+// model id.
+var modelPrefixSegment = regexp.MustCompile(`^[a-z0-9-]+$`)
 
+// trimModelPrefix strips the optional prefix from a model id before upstream
+// lookup. A client may send vendor/model; once this plugin qualifies ids, a CPA
+// auth prefix can also produce auth/provider/model. Strip an outer segment and
+// this plugin's own provider tag when present, while preserving a remaining
+// upstream catalogue key that itself contains a slash.
 func trimModelPrefix(model string) string {
-	if m := modelPrefix.FindStringSubmatch(model); m != nil {
-		return m[1]
+	first, rest, ok := strings.Cut(model, "/")
+	if !ok || rest == "" || !modelPrefixSegment.MatchString(first) {
+		return model
 	}
-	return model
+	if _, known := pluginModelPrefixes[first]; known {
+		for {
+			next, tail, nested := strings.Cut(rest, "/")
+			if !nested || tail == "" {
+				return rest
+			}
+			if _, ok := pluginModelPrefixes[next]; !ok {
+				return rest
+			}
+			rest = tail
+		}
+	}
+	if next, tail, nested := strings.Cut(rest, "/"); nested && tail != "" {
+		if _, known := pluginModelPrefixes[next]; known {
+			return tail
+		}
+	}
+	return rest
 }
 
 func firstNonEmpty(values ...string) string {

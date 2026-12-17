@@ -57,9 +57,19 @@
       authLabel: "免密凭证",
       multi: false,
       description: "免密公共凭证，只需添加一次；重复添加会替换现有公共凭证。"
+    },
+    "minimax-code": {
+      id: "minimax-code",
+      name: "MiniMax Code",
+      region: "中国版 / 国际版",
+      logo: "minimax.png",
+      auth: "oauth",
+      authLabel: "设备码 OAuth",
+      multi: true,
+      description: "MiniMax Code 设备码 OAuth 授权，支持中国版与国际版账号；可添加多个账号。"
     }
   };
-  var PROVIDER_ORDER = ["workbuddy", "workbuddy-ai", "sensenova", "opencode-zen-free"];
+  var PROVIDER_ORDER = ["workbuddy", "workbuddy-ai", "sensenova", "opencode-zen-free", "minimax-code"];
   var TAB_NAMES = { overview: 1, accounts: 1, models: 1, settings: 1, automation: 1 };
 
   var JOB_META = {
@@ -351,6 +361,9 @@
   }
 
   function providerMeta(id) {
+    if (id === "minimax-code-global") {
+      return { id: id, name: "MiniMax Code Global", region: "国际版", logo: "minimax.png", auth: "oauth", authLabel: "设备码 OAuth", multi: true, description: "MiniMax Code 国际版设备码 OAuth 授权。" };
+    }
     return PROVIDERS[id] || { id: id, name: id, region: "", logo: "logo.png", auth: "oauth", authLabel: "凭证", multi: true, description: "" };
   }
 
@@ -423,6 +436,7 @@
     if (providerId === "workbuddy" || providerId === "workbuddy-ai") return "workbuddy";
     if (providerId === "sensenova") return "sensenova";
     if (providerId === "opencode-zen-free") return "opencode_zen";
+    if (providerId === "minimax-code") return "minimax_code";
     return providerId;
   }
 
@@ -433,6 +447,7 @@
     if (key === "workbuddy") list = cfg.exclude_models || [];
     else if (key === "sensenova") list = (cfg.sensenova && cfg.sensenova.exclude_models) || [];
     else if (key === "opencode_zen") list = (cfg.opencode_zen && cfg.opencode_zen.exclude_models) || [];
+    else if (key === "minimax_code") list = (cfg.minimax_code && cfg.minimax_code.exclude_models) || [];
     return Array.isArray(list) ? list.map(lower).filter(Boolean) : [];
   }
 
@@ -523,7 +538,9 @@
     var cfg = state.cfg || {};
     var sv = cfg.sensenova || {};
     var oz = cfg.opencode_zen || {};
+    var mm = cfg.minimax_code || {};
     state.settingsDraft = {
+      provider_model_prefix: cfg.provider_model_prefix !== false,
       workbuddy: {
         site: cfg.site || "workbuddy",
         max_concurrency: cfg.max_concurrency !== undefined && cfg.max_concurrency !== null ? cfg.max_concurrency : 3,
@@ -537,6 +554,11 @@
       opencode_zen: {
         max_concurrency: oz.max_concurrency !== undefined && oz.max_concurrency !== null ? oz.max_concurrency : 2,
         opencode_version: oz.opencode_version || "2.2.5"
+      },
+      minimax_code: {
+        max_concurrency: mm.max_concurrency !== undefined && mm.max_concurrency !== null ? mm.max_concurrency : 2,
+        region: mm.region === "global" ? "global" : "cn",
+        base_url: mm.base_url || ""
       }
     };
     state.settingsDirty = false;
@@ -549,7 +571,8 @@
       exclude: {
         workbuddy: getExcludeList(cfg, "workbuddy"),
         sensenova: getExcludeList(cfg, "sensenova"),
-        opencode_zen: getExcludeList(cfg, "opencode-zen-free")
+        opencode_zen: getExcludeList(cfg, "opencode-zen-free"),
+        minimax_code: getExcludeList(cfg, "minimax-code")
       }
     };
     state.modelDirty = false;
@@ -572,6 +595,7 @@
     if (provider === "workbuddy-ai" || provider === "workbuddyai") return "workbuddy-ai";
     if (provider === "sensenova") return "sensenova";
     if (provider === "opencode-zen-free") return "opencode-zen-free";
+    if (provider === "minimax-code" || provider === "minimax-code-global" || provider === "minimax" || provider === "mcode") return "minimax-code";
     return "";
   }
 
@@ -965,7 +989,7 @@
       return state.accountFilter === "all" || entry.service === state.accountFilter;
     });
     if (hint) {
-      if (state.accountFilter === "all") hint.textContent = "共 " + state.credentials.length + " 个账号；WorkBuddy 与 SenseNova 支持多账号/多 Key，OpenCode Zen 为单公共凭证。";
+      if (state.accountFilter === "all") hint.textContent = "共 " + state.credentials.length + " 个账号；WorkBuddy、SenseNova 与 MiniMax Code 支持多账号/多 Key，OpenCode Zen 为单公共凭证。";
       else {
         var meta = providerMeta(state.accountFilter);
         hint.textContent = meta.name + "：" + filtered.length + " 个账号" + (meta.multi ? "（支持继续添加）" : "（单凭证，重复添加会替换）");
@@ -1420,7 +1444,8 @@
         disabled_models: state.modelDraft.disabledModels.slice(),
         exclude_models: state.modelDraft.exclude.workbuddy.slice(),
         sensenova: { exclude_models: state.modelDraft.exclude.sensenova.slice() },
-        opencode_zen: { exclude_models: state.modelDraft.exclude.opencode_zen.slice() }
+        opencode_zen: { exclude_models: state.modelDraft.exclude.opencode_zen.slice() },
+        minimax_code: { exclude_models: state.modelDraft.exclude.minimax_code.slice() }
       };
       showBanner("ok", "模型设置已保存，正在热重载插件…", 0);
       await patchPluginConfig(patch);
@@ -1490,6 +1515,21 @@
     siteSelect.dataset.settingsField = "1";
     siteSelect.addEventListener("change", function () { draft.workbuddy.site = siteSelect.value; markSettingsDirty(); });
 
+    var prefixState = el("span", {
+      text: draft.provider_model_prefix ? "已开启：例如 workbuddy-ai/glm-5.3 · WorkBuddy AI" : "已关闭：保留原始模型 ID 与名称"
+    });
+    var prefixSwitch = makeSwitch(draft.provider_model_prefix, "模型 ID 和名称带供应商标识", function (checked) {
+      draft.provider_model_prefix = checked;
+      prefixState.textContent = checked ? "已开启：例如 workbuddy-ai/glm-5.3 · WorkBuddy AI" : "已关闭：保留原始模型 ID 与名称";
+      markSettingsDirty();
+    });
+    var namingCard = el("article", { class: "settings-card settings-card-wide" },
+      el("div", { class: "settings-card-head" },
+        el("div", {}, el("strong", { text: "模型标识" }), el("span", { text: "Codex 等客户端的模型选择器如何显示供应商" }))
+      ),
+      settingsField("模型 ID 与名称带供应商标识（provider_model_prefix）", el("div", { class: "switch-line" }, prefixSwitch, prefixState))
+    );
+
     var wbCard = el("article", { class: "settings-card" },
       el("div", { class: "settings-card-head" },
         el("img", { src: resourceURL("workbuddy.svg"), alt: "" }),
@@ -1519,9 +1559,28 @@
       settingsField("最低 OpenCode 版本（opencode_version）", settingsTextInput(draft.opencode_zen.opencode_version, "2.2.5", function (v) { draft.opencode_zen.opencode_version = v; }))
     );
 
+    var mmRegionSelect = el("select", {});
+    [["cn", "中国版（account.minimax.cn）"], ["global", "国际版（account.minimax.io）"]].forEach(function (pair) {
+      mmRegionSelect.appendChild(el("option", { value: pair[0], text: pair[1] }));
+    });
+    mmRegionSelect.value = draft.minimax_code.region;
+    mmRegionSelect.dataset.settingsField = "1";
+    mmRegionSelect.addEventListener("change", function () { draft.minimax_code.region = mmRegionSelect.value; markSettingsDirty(); });
+    var mmCard = el("article", { class: "settings-card" },
+      el("div", { class: "settings-card-head" },
+        el("img", { src: resourceURL("minimax.png"), alt: "" }),
+        el("div", {}, el("strong", { text: "MiniMax Code" }), el("span", { text: "设备码 OAuth · 中国版 / 国际版" }))
+      ),
+      settingsField("每凭证最大并发", settingsNumberInput(draft.minimax_code.max_concurrency, function (v) { draft.minimax_code.max_concurrency = v; })),
+      settingsField("默认登录站点（未指定入口时）", mmRegionSelect),
+      settingsField("Gateway Base URL（可选）", settingsTextInput(draft.minimax_code.base_url, "默认按站点选择", function (v) { draft.minimax_code.base_url = v; }))
+    );
+
+    root.appendChild(namingCard);
     root.appendChild(wbCard);
     root.appendChild(snCard);
     root.appendChild(ozCard);
+    root.appendChild(mmCard);
   }
 
   async function saveSettings() {
@@ -1530,6 +1589,7 @@
     var wbMax = Number(draft.workbuddy.max_concurrency);
     var snMax = Number(draft.sensenova.max_concurrency);
     var ozMax = Number(draft.opencode_zen.max_concurrency);
+    var mmMax = Number(draft.minimax_code.max_concurrency);
     if (!isFinite(wbMax) || wbMax < 1 || wbMax > 100 || Math.floor(wbMax) !== wbMax) {
       showBanner("err", "WorkBuddy 并发数必须是 1–100 的整数"); return;
     }
@@ -1539,23 +1599,30 @@
     if (!isFinite(ozMax) || ozMax < 1 || ozMax > 100 || Math.floor(ozMax) !== ozMax) {
       showBanner("err", "OpenCode Zen 并发数必须是 1–100 的整数"); return;
     }
+    if (!isFinite(mmMax) || mmMax < 1 || mmMax > 100 || Math.floor(mmMax) !== mmMax) {
+      showBanner("err", "MiniMax Code 并发数必须是 1–100 的整数"); return;
+    }
     var appVersion = trim(draft.workbuddy.app_version);
     var cliVersion = trim(draft.workbuddy.cli_version);
     var opencodeVersion = trim(draft.opencode_zen.opencode_version);
     var baseURL = trim(draft.sensenova.base_url);
+    var mmBaseURL = trim(draft.minimax_code.base_url);
     if (!appVersion || !cliVersion || !opencodeVersion) { showBanner("err", "版本字段不能为空"); return; }
     if (!/^https?:\/\/[^/\s]+/i.test(baseURL)) { showBanner("err", "SenseNova Base URL 必须是 http(s) 地址"); return; }
+    if (mmBaseURL && !/^https?:\/\/[^/\s]+/i.test(mmBaseURL)) { showBanner("err", "MiniMax Code Base URL 必须是 http(s) 地址"); return; }
     state.settingsSaving = true;
     setBusy(true);
     try {
       showBanner("ok", "配置已保存，正在热重载插件…", 0);
       await patchPluginConfig({
+        provider_model_prefix: draft.provider_model_prefix !== false,
         site: draft.workbuddy.site,
         max_concurrency: wbMax,
         app_version: appVersion,
         cli_version: cliVersion,
         sensenova: { max_concurrency: snMax, base_url: baseURL },
-        opencode_zen: { max_concurrency: ozMax, opencode_version: opencodeVersion }
+        opencode_zen: { max_concurrency: ozMax, opencode_version: opencodeVersion },
+        minimax_code: { max_concurrency: mmMax, region: draft.minimax_code.region, base_url: mmBaseURL }
       });
       state.settingsDirty = false;
       await delay(1200);
@@ -1687,7 +1754,7 @@
     if (saveSettingsBtn) saveSettingsBtn.disabled = busy || !state.settingsDirty || !state.settingsDraft;
     var reloadSettingsBtn = $("btnReloadSettings");
     if (reloadSettingsBtn) reloadSettingsBtn.disabled = busy || !state.settingsDirty;
-    ["btnAddWorkbuddy", "btnAddWorkbuddyAI", "btnAddZen"].forEach(function (id) {
+    ["btnAddWorkbuddy", "btnAddWorkbuddyAI", "btnAddZen", "btnAddMiniMax", "btnAddMiniMaxGlobal"].forEach(function (id) {
       var btn = $(id);
       if (btn) btn.disabled = busy || state.oauthBusy;
     });
@@ -2160,6 +2227,10 @@
     if (addWorkbuddyAI) addWorkbuddyAI.addEventListener("click", function () { startOAuth("workbuddy-ai"); });
     var addZen = $("btnAddZen");
     if (addZen) addZen.addEventListener("click", function () { startOAuth("opencode-zen-free"); });
+    var addMiniMax = $("btnAddMiniMax");
+    if (addMiniMax) addMiniMax.addEventListener("click", function () { startOAuth("minimax-code"); });
+    var addMiniMaxGlobal = $("btnAddMiniMaxGlobal");
+    if (addMiniMaxGlobal) addMiniMaxGlobal.addEventListener("click", function () { startOAuth("minimax-code-global"); });
     var oauthCancel = $("oauthFlowCancel");
     if (oauthCancel) oauthCancel.addEventListener("click", function () {
       cancelOAuthFlow(false);

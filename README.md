@@ -16,7 +16,7 @@
 <p align="center">
   Multi-provider free-tier AI plugin for Oh-My-CPA, compatible with
   <a href="https://github.com/router-for-me/CLIProxyAPI">CLIProxyAPI</a>:
-  WorkBuddy, WorkBuddy AI, SenseNova and OpenCode Zen Free
+  WorkBuddy, WorkBuddy AI, MiniMax Code, SenseNova and OpenCode Zen Free
 </p>
 
 <p align="center">
@@ -31,8 +31,8 @@
 </p>
 
 OMC Free Tier is a single native CLIProxyAPI plugin that brings several free AI
-services into one provider bundle. It combines WorkBuddy and WorkBuddy AI OAuth,
-the SenseNova public-beta free API and OpenCode Zen's keyless free models, with
+services into one provider bundle. It combines WorkBuddy, WorkBuddy AI and
+MiniMax Code OAuth, the SenseNova public-beta free API and OpenCode Zen's keyless free models, with
 model discovery, OpenAI-compatible chat execution, normalized quota metadata and
 optional WorkBuddy server-side automation. No separate process or desktop client
 is required.
@@ -47,11 +47,23 @@ service keeps its own CPA credential provider key.
 | --- | --- | --- | --- |
 | WorkBuddy (China) | `workbuddy` | OAuth card `workbuddy` | `https://copilot.tencent.com` |
 | WorkBuddy AI (international) | `workbuddy` | OAuth card `workbuddy-ai` | `https://www.workbuddy.ai` |
+| MiniMax Code (China) | `minimax-code` | OAuth card `minimax-code` (device code) | `https://agent.minimax.cn` |
+| MiniMax Code (Global) | `minimax-code` | OAuth card `minimax-code-global` (device code) | `https://agent.minimax.io` |
 | SenseNova (public beta) | `sensenova` | API-key auth file (`"type": "sensenova"`) | `https://token.sensenova.cn/v1` |
 | OpenCode Zen Free | `opencode-zen-free` | Keyless card `opencode-zen-free` (first poll completes) | `https://opencode.ai/inference/openai/v1` |
 
-All three providers flow through the same plugin backend while keeping separate
+All providers flow through the same plugin backend while keeping separate
 credentials, model lists, concurrency controls and quota boundaries.
+
+By default the plugin qualifies every advertised model with its provider
+instance. Model IDs become `workbuddy/<id>`, `workbuddy-ai/<id>`,
+`minimax-code/<id>`, `sensenova/<id>` or `opencode-zen-free/<id>`, and display names start with the
+provider label, for example `SenseNova · GLM-5.3` or `WorkBuddy AI · GLM-5.3`.
+Codex and other model pickers can therefore tell apart the same upstream model
+offered by different providers and route each selection to that provider. The
+executors remove the provider tag before upstream lookup, so the upstream
+catalogue key is still sent unchanged. Set `provider_model_prefix: false` to
+keep the original unprefixed IDs and display names.
 
 ## WorkBuddy and WorkBuddy AI
 
@@ -82,6 +94,33 @@ same credential shape (`"type": "workbuddy"`) and record the issuing build in
   task-center acceptance/claiming and growth-center rewards with backoff, startup
   catch-up and shared single-flight refresh rotation. It is managed from the
   plugin's multi-provider console; see [docs/AUTOMATION.md](docs/AUTOMATION.md).
+
+## MiniMax Code
+
+MiniMax Code uses an OAuth 2.0 device-code flow with PKCE (`mcode-public`,
+scope `agent.default`, audience `agent-backend`). Two cards cover the two account
+regions: `minimax-code` for China (`account.minimax.cn`) and
+`minimax-code-global` for international accounts (`account.minimax.io`). Both
+persist `"type": "minimax-code"` with `region` (`cn` or `global`) and
+`oauth_provider`.
+
+- Refresh tokens are single-use. Concurrent refreshes for one credential share
+  one exchange, and the process keeps a short spent-token replay cache so a stale
+  host snapshot cannot spend an already rotated refresh token again.
+- Model discovery reads the account's `GET /mavis/api/v1/models` snapshot from
+  the region's `agent.minimax.*` gateway, filters media-only models, and falls back
+  to a shipped chat catalogue (MiniMax M4, M3.1 Flash, M3, M2.7) when discovery is
+  unavailable.
+- Chat runs on the Anthropic Messages gateway at
+  `POST /mavis/api/v1/llm/v1/messages` with MiniMax Code's managed headers
+  (`Authorization: Bearer …`, `x-api-key: sk-xxx`, `X-Mavis-*`,
+  `anthropic-version`). The executor translates OpenAI chat requests and
+  responses both ways, including streaming SSE, images, tool calls, reasoning
+  content and usage.
+- Configuration lives under `minimax_code`: `max_concurrency` (default 2),
+  `region`, optional `base_url`, and `exclude_models`. M Plan quota is read from
+  the region's platform host when available; pay-as-you-go balances remain
+  console-managed. Token counting and quota reset are not supported.
 
 ## SenseNova free public beta
 
@@ -149,7 +188,8 @@ plugins:
 ```
 
 Install `omc-free-tier` from the plugin store, then use the WorkBuddy / WorkBuddy
-AI / OpenCode Zen Free OAuth cards and add SenseNova API-key auth files as above.
+AI / MiniMax Code / OpenCode Zen Free OAuth cards and add SenseNova API-key auth
+files as above.
 
 ## Management console
 
@@ -161,16 +201,19 @@ secret-free client over CPA's management APIs and provides:
   WorkBuddy automation summary.
 - **Accounts** — list, enable/disable, refresh and delete credentials for every
   provider in the bundle, plus OAuth sign-in for WorkBuddy, WorkBuddy AI and
-  OpenCode Zen Free and an API-key form for multiple SenseNova keys.
+  OpenCode Zen Free, MiniMax Code China/Global, and an API-key form for multiple
+  SenseNova keys.
 - **Models** — inspect the known model catalogue for every provider and enable or
   disable individual models, or all models of a provider. Changes save to
   `disabled_models` / `exclude_models` and are applied through CPA's hot reload.
 - **Settings** — edit WorkBuddy concurrency and client versions, SenseNova
-  concurrency and base URL, and OpenCode Zen concurrency and version.
+  concurrency and base URL, OpenCode Zen concurrency and version, MiniMax Code
+  concurrency, region and gateway override, and the
+  provider model prefix shown in Codex and other clients.
 - **WorkBuddy automation** — the existing scheduler, manual run controls, account
   status and run ledger.
 
-WorkBuddy, WorkBuddy AI and SenseNova support any number of accounts or keys.
+WorkBuddy, WorkBuddy AI, MiniMax Code and SenseNova support any number of accounts or keys.
 OpenCode Zen Free has one shared keyless credential; adding it again replaces that
 credential. Provider and model switches keep credentials and configuration intact
 and only stop the plugin from publishing or executing the selected provider/model.
@@ -187,12 +230,18 @@ settings live in nested objects:
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `site` | enum | `workbuddy` | Fallback WorkBuddy build when a login names no entry: `workbuddy` or `workbuddy-ai` |
-| `max_concurrency` | integer | `3` | WorkBuddy simultaneous requests per credential (1–100) |
-| `app_version` | string | `5.9.3` | WorkBuddy desktop version claimed in `User-Agent` |
-| `cli_version` | string | `2.165.0` | WorkBuddy CLI version claimed in `User-Agent` |
+| `max_concurrency` | integer | `2` | WorkBuddy China simultaneous requests per credential (1–100) |
+| `intl_max_concurrency` | integer | `1` | WorkBuddy AI simultaneous requests per credential (1–100) |
+| `app_version` | string | `5.13.1` | WorkBuddy China desktop version claimed in `User-Agent` |
+| `cli_version` | string | `2.185.0` | WorkBuddy China CLI version claimed in `User-Agent` |
+| `intl_app_version` | string | `5.12.5` | WorkBuddy AI desktop version claimed in `User-Agent` |
+| `intl_cli_version` | string | `2.181.0` | WorkBuddy AI CLI version claimed in `User-Agent` |
+| `risk_control` | object | disabled | Optional WorkBuddy RPM/TPM/jitter/global-concurrency admission guard; local limits do not cool credentials |
 | `exclude_models` | array | `[]` | WorkBuddy model IDs never advertised |
-| `disabled_providers` | array | `[]` | Provider instances disabled at routing time: `workbuddy`, `workbuddy-ai`, `sensenova`, `opencode-zen-free` |
-| `disabled_models` | array | `[]` | Provider-scoped model IDs disabled at routing time, written as `provider:model` (for example `sensenova:glm-5.3`) |
+| `sanitize_fingerprints` | boolean | `true` | Rewrite known coding-agent fingerprints that trigger WorkBuddy `11128` |
+| `provider_model_prefix` | boolean | `true` | Prefix advertised model IDs and display names with the provider instance (`workbuddy-ai/glm-5.3`, `WorkBuddy AI · GLM-5.3`); set `false` for unprefixed IDs and names |
+| `disabled_providers` | array | `[]` | Provider instances disabled at routing time: `workbuddy`, `workbuddy-ai`, `sensenova`, `opencode-zen-free`, `minimax-code` |
+| `disabled_models` | array | `[]` | Provider-scoped catalogue model IDs disabled at routing time, written as `provider:model` with the bare model ID (for example `sensenova:glm-5.3`, regardless of `provider_model_prefix`) |
 | `automation` | object | disabled | WorkBuddy check-in / task-center / growth automation; see [docs/AUTOMATION.md](docs/AUTOMATION.md) |
 | `opencode_zen.max_concurrency` | integer | `2` | OpenCode Zen requests per credential (1–100) |
 | `opencode_zen.opencode_version` | string | `2.2.5` | Minimum OpenCode version claimed in `User-Agent` |
@@ -200,6 +249,10 @@ settings live in nested objects:
 | `sensenova.max_concurrency` | integer | `1` | SenseNova requests per credential (1–100) |
 | `sensenova.base_url` | string | `https://token.sensenova.cn/v1` | SenseNova OpenAI-compatible API base URL |
 | `sensenova.exclude_models` | array | `[]` | SenseNova model IDs never advertised |
+| `minimax_code.max_concurrency` | integer | `2` | MiniMax Code requests per credential (1–100) |
+| `minimax_code.region` | enum | `cn` | Fallback MiniMax Code region for legacy logins: `cn` or `global` |
+| `minimax_code.base_url` | string | empty | Optional MiniMax Code gateway base URL override |
+| `minimax_code.exclude_models` | array | `[]` | MiniMax Code model IDs never advertised |
 
 WorkBuddy refuses chats whose `User-Agent` does not start `WorkBuddy/<version>`
 (error `10085`), so its version fields remain configurable.
@@ -207,7 +260,7 @@ WorkBuddy refuses chats whose `User-Agent` does not start `WorkBuddy/<version>`
 ## Public resources and security
 
 Public plugin resources are passive GET-only bytes: `logo.png`, `workbuddy.svg`,
-`codebuddy-color.svg`, `zen.png`, `sensenova.png`, the optional `omc.json`
+`codebuddy-color.svg`, `zen.png`, `sensenova.png`, `minimax.png`, the optional `omc.json`
 declaration, and the management console page (`automation`, `automation.css`,
 `automation.js`). They cannot start a login, read an auth directory, call a host
 callback, or act on query parameters.
@@ -265,7 +318,8 @@ assets/workbuddy.svg        WorkBuddy mark
 assets/codebuddy-color.svg  CodeBuddy mark for WorkBuddy AI
 assets/zen.png              OpenCode Zen mark
 assets/sensenova.png        SenseNova mark
-go/                         Shared plugin dispatch, WorkBuddy and SenseNova providers, tests
+assets/minimax.png          MiniMax Code mark
+go/                         Shared plugin dispatch, WorkBuddy, SenseNova and MiniMax Code providers, tests
 go/internal/opencodezen/    OpenCode Zen provider, discovery, request shaping and tests
 go/assets/                  Embedded artwork, omc.json and management console UI
 go/automation/              Provider-agnostic automation engine

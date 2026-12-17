@@ -13,7 +13,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-var pluginVersion = "0.5.0"
+var pluginVersion = "0.7.0"
 
 type rpcAuthStart struct {
 	pluginapi.AuthLoginStartRequest
@@ -66,6 +66,8 @@ func authEntries() []pluginapi.AuthProviderEntry {
 		{Identifier: siteWorkBuddy, Name: "WorkBuddy", Logo: resourceAssetURL(workbuddyMark)},
 		{Identifier: siteWorkBuddyAI, Name: "WorkBuddy AI", Logo: resourceAssetURL(aiLogo)},
 		{Identifier: opencodezen.Provider(), Name: "OpenCode Zen Free", Logo: resourceAssetURL(zenMark)},
+		{Identifier: miniMaxCodeProvider, Name: miniMaxCodeDisplayName, Logo: resourceAssetURL(minimaxMark)},
+		{Identifier: miniMaxCodeGlobalEntry, Name: miniMaxCodeGlobalDisplayName, Logo: resourceAssetURL(minimaxMark)},
 	}
 }
 
@@ -85,6 +87,15 @@ func senseNovaConfigFieldDefault() map[string]any {
 	}
 }
 
+func miniMaxCodeConfigFieldDefault() map[string]any {
+	return map[string]any{
+		"max_concurrency": 2,
+		"region":          "cn",
+		"base_url":        "",
+		"exclude_models":  []string{},
+	}
+}
+
 func registration() any {
 	return map[string]any{
 		"schema_version": pluginabi.SchemaVersion,
@@ -97,14 +108,21 @@ func registration() any {
 			ConfigFields: []pluginapi.ConfigField{
 				{Name: "site", Type: pluginapi.ConfigFieldTypeEnum, Default: siteWorkBuddy, EnumValues: []string{siteWorkBuddy, siteWorkBuddyAI}, Description: "WorkBuddy fallback build for a login request that names no entry: workbuddy (default, China build) or workbuddy-ai (international build). The panel's WorkBuddy / WorkBuddy AI entries pick their own build and do not read this."},
 				{Name: "max_concurrency", Type: pluginapi.ConfigFieldTypeInteger, Default: 3, Description: "Maximum simultaneous WorkBuddy requests per credential (default 3)."},
-				{Name: "app_version", Type: pluginapi.ConfigFieldTypeString, Default: defaultAppVersion, Description: "WorkBuddy desktop version the client claims in its User-Agent (default 5.9.3). WorkBuddy refuses a chat that does not name a WorkBuddy client."},
-				{Name: "cli_version", Type: pluginapi.ConfigFieldTypeString, Default: defaultCLIVersion, Description: "WorkBuddy CLI version the client claims in its User-Agent (default 2.165.0)."},
+				{Name: "intl_max_concurrency", Type: pluginapi.ConfigFieldTypeInteger, Default: 1, Description: "Maximum simultaneous WorkBuddy AI requests per credential (default 1)."},
+				{Name: "app_version", Type: pluginapi.ConfigFieldTypeString, Default: defaultAppVersion, Description: "WorkBuddy China desktop version the client claims in its User-Agent (default 5.13.1). WorkBuddy refuses a chat that does not name a WorkBuddy client."},
+				{Name: "cli_version", Type: pluginapi.ConfigFieldTypeString, Default: defaultCLIVersion, Description: "WorkBuddy China CLI version the client claims in its User-Agent (default 2.185.0)."},
+				{Name: "intl_app_version", Type: pluginapi.ConfigFieldTypeString, Default: defaultAIAppVersion, Description: "WorkBuddy AI desktop version the client claims in its User-Agent (default 5.12.5)."},
+				{Name: "intl_cli_version", Type: pluginapi.ConfigFieldTypeString, Default: defaultAICLIVersion, Description: "WorkBuddy AI CLI version the client claims in its User-Agent (default 2.181.0)."},
+				{Name: "risk_control", Type: pluginapi.ConfigFieldTypeObject, Default: map[string]any{"enabled": false, "max_global_concurrency": 6, "max_rpm": 0, "max_tpm": 0, "jitter_milliseconds": 1500}, Description: "Optional WorkBuddy admission guard: all-provider concurrency cap, per-account requests/tokens per minute, and request jitter. Local limits return request-scoped 429s and do not cool credentials."},
 				{Name: "exclude_models", Type: pluginapi.ConfigFieldTypeArray, Default: []string{}, Description: "WorkBuddy model ids this plugin never advertises, even if the account's product config lists them."},
-				{Name: "disabled_providers", Type: pluginapi.ConfigFieldTypeArray, Default: []string{}, Description: "Provider instances disabled at routing time: workbuddy, workbuddy-ai, sensenova, opencode-zen-free. Disabled providers publish no models and reject execution while their credentials and settings are kept."},
+				{Name: "sanitize_fingerprints", Type: pluginapi.ConfigFieldTypeBoolean, Default: true, Description: "Rewrite known Claude Code/Codex template fingerprints before sending to WorkBuddy to avoid 11128 channel refusals."},
+				{Name: "provider_model_prefix", Type: pluginapi.ConfigFieldTypeBoolean, Default: true, Description: "Prepend the provider instance to every advertised model id and display name (for example workbuddy-ai/glm-5.3 and WorkBuddy AI · GLM-5.3) so the same model stays distinguishable and selectable across providers in Codex. Set false to keep unprefixed ids and names."},
+				{Name: "disabled_providers", Type: pluginapi.ConfigFieldTypeArray, Default: []string{}, Description: "Provider instances disabled at routing time: workbuddy, workbuddy-ai, sensenova, opencode-zen-free, minimax-code. Disabled providers publish no models and reject execution while their credentials and settings are kept."},
 				{Name: "disabled_models", Type: pluginapi.ConfigFieldTypeArray, Default: []string{}, Description: "Provider-scoped model ids disabled at routing time, written as provider:model (for example sensenova:glm-5.3). Merged with each provider's exclude_models list."},
 				{Name: "automation", Type: pluginapi.ConfigFieldTypeObject, Default: automationConfigFieldDefault(), Description: "WorkBuddy server-side free-service automation. When enabled, each credential runs scheduled check-in, task-center acceptance/claiming, and growth-center jobs without a desktop client. Schedules use automation.timezone (default Asia/Shanghai); state is stored under the CPA auth directory unless automation.state_dir is set."},
 				{Name: "opencode_zen", Type: pluginapi.ConfigFieldTypeObject, Default: openCodeZenConfigFieldDefault(), Description: "OpenCode Zen free tier settings: max_concurrency (default 2), opencode_version (default 2.2.5), exclude_models."},
 				{Name: "sensenova", Type: pluginapi.ConfigFieldTypeObject, Default: senseNovaConfigFieldDefault(), Description: "SenseNova public-beta free API settings: max_concurrency (default 1), base_url (default https://token.sensenova.cn/v1), exclude_models. Accounts are API-key auth files with type sensenova."},
+				{Name: "minimax_code", Type: pluginapi.ConfigFieldTypeObject, Default: miniMaxCodeConfigFieldDefault(), Description: "MiniMax Code OAuth settings: max_concurrency (default 2), region for legacy logins (cn or global), optional base_url override, exclude_models. Use the MiniMax Code / MiniMax Code Global OAuth cards for device-code sign-in."},
 			},
 		},
 		"capabilities": map[string]any{
@@ -121,8 +139,9 @@ func registration() any {
 }
 
 // dispatchProviderKind maps an auth provider key and/or persisted credential to
-// the package that owns it. WorkBuddy AI shares the WorkBuddy credential and
-// execution path; SenseNova and OpenCode Zen remain separate provider keys.
+// the package that owns it. WorkBuddy AI and MiniMax Code Global share their
+// family's credential and execution path; SenseNova and OpenCode Zen remain
+// separate provider keys.
 func dispatchProviderKind(provider string, storage []byte) string {
 	p := strings.ToLower(strings.TrimSpace(provider))
 	switch p {
@@ -132,14 +151,20 @@ func dispatchProviderKind(provider string, storage []byte) string {
 		return opencodezen.Provider()
 	case senseNovaProvider:
 		return senseNovaProvider
+	case miniMaxCodeProvider, miniMaxCodeGlobalEntry, "minimax", "mcode", "minimax-code-intl":
+		return miniMaxCodeProvider
 	}
 	if len(storage) > 0 {
 		var probe struct {
-			Type        string `json:"type"`
-			Site        string `json:"site"`
-			Access      string `json:"access"`
-			APIKey      string `json:"api_key"`
-			AccessToken string `json:"access_token"`
+			Type         string `json:"type"`
+			Site         string `json:"site"`
+			OAuth        string `json:"oauth_provider"`
+			Access       string `json:"access"`
+			Refresh      string `json:"refresh"`
+			APIKey       string `json:"api_key"`
+			AccessToken  string `json:"access_token"`
+			RefreshToken string `json:"refresh_token"`
+			Region       string `json:"region"`
 		}
 		if json.Unmarshal(storage, &probe) == nil {
 			switch strings.ToLower(strings.TrimSpace(probe.Type)) {
@@ -147,6 +172,8 @@ func dispatchProviderKind(provider string, storage []byte) string {
 				return opencodezen.Provider()
 			case senseNovaProvider:
 				return senseNovaProvider
+			case miniMaxCodeProvider, miniMaxCodeGlobalEntry, "mcode":
+				return miniMaxCodeProvider
 			case credentialProvider:
 				if probe.Site != "" {
 					return credentialProvider
@@ -161,6 +188,9 @@ func dispatchProviderKind(provider string, storage []byte) string {
 			}
 			if probe.Site == "" && probe.Access == "public" {
 				return opencodezen.Provider()
+			}
+			if probe.Site == "" && (strings.HasPrefix(strings.ToLower(strings.TrimSpace(probe.OAuth)), miniMaxCodeProvider) || probe.Region != "" && (probe.Refresh != "" || probe.RefreshToken != "")) {
+				return miniMaxCodeProvider
 			}
 			if probe.Site == "" && (probe.APIKey != "" || probe.AccessToken != "") {
 				return senseNovaProvider
@@ -183,6 +213,8 @@ func dispatchParseKind(provider string, raw []byte) string {
 			return opencodezen.Provider()
 		case senseNovaProvider:
 			return senseNovaProvider
+		case miniMaxCodeProvider, miniMaxCodeGlobalEntry, "mcode":
+			return miniMaxCodeProvider
 		case credentialProvider, siteWorkBuddyAI:
 			return credentialProvider
 		case pluginStoreID:
@@ -225,13 +257,13 @@ func handleMethod(method string, raw []byte) (any, error) {
 		// entries is schema 10; identifiers alone keep older hosts working.
 		return map[string]any{
 			"identifier":           siteWorkBuddy,
-			"identifiers":          []string{siteWorkBuddy, siteWorkBuddyAI, opencodezen.Provider()},
-			"credential_providers": []string{credentialProvider, senseNovaProvider, opencodezen.Provider()},
+			"identifiers":          []string{siteWorkBuddy, siteWorkBuddyAI, opencodezen.Provider(), miniMaxCodeProvider, miniMaxCodeGlobalEntry},
+			"credential_providers": []string{credentialProvider, senseNovaProvider, opencodezen.Provider(), miniMaxCodeProvider},
 			"entries":              authEntries(),
 		}, nil
 	case "executor.identifier", "quota.identifier":
-		// The plugin owns three credential providers: WorkBuddy, OpenCode Zen and
-		// SenseNova. The primary executor/quota identifier names SenseNova, which
+		// The plugin owns four credential providers: WorkBuddy, OpenCode Zen,
+		// SenseNova and MiniMax Code. The primary executor/quota identifier names SenseNova, which
 		// has no OAuth login card; the host also creates adapters for every OAuth
 		// identifier published above, so all providers share this plugin handler.
 		return map[string]string{"identifier": senseNovaProvider}, nil
@@ -246,6 +278,8 @@ func handleMethod(method string, raw []byte) (any, error) {
 			return opencodezen.ParseAuth(r), nil
 		case senseNovaProvider:
 			return parseSenseNovaAuth(r), nil
+		case miniMaxCodeProvider:
+			return parseMiniMaxCodeAuth(r), nil
 		default:
 			return parseAuth(r), nil
 		}
@@ -265,6 +299,13 @@ func handleMethod(method string, raw []byte) (any, error) {
 		if dispatchProviderKind(r.Provider, nil) == senseNovaProvider {
 			return nil, pluginabi.NewError("auth_error", senseNovaAuthTokenError().Error(), http.StatusBadRequest)
 		}
+		if dispatchProviderKind(r.Provider, nil) == miniMaxCodeProvider {
+			v, err := miniMaxCodeStartLogin(r.AuthLoginStartRequest, cpaSender{callbackID: r.CallbackID})
+			if err != nil {
+				return nil, pluginabi.NewError("auth_error", err.Error(), 502)
+			}
+			return v, nil
+		}
 		v, err := startLogin(r.AuthLoginStartRequest, cpaSender{callbackID: r.CallbackID})
 		if err != nil {
 			return nil, pluginabi.NewError("auth_error", err.Error(), 502)
@@ -278,6 +319,13 @@ func handleMethod(method string, raw []byte) (any, error) {
 		setAuthDir(r.Host.AuthDir)
 		if dispatchProviderKind(r.Provider, nil) == opencodezen.Provider() || strings.HasPrefix(strings.TrimSpace(r.State), opencodezen.Provider()+".") {
 			v, err := opencodezen.PollLogin(r.AuthLoginPollRequest)
+			if err != nil {
+				return nil, pluginabi.NewError("auth_error", err.Error(), http.StatusBadRequest)
+			}
+			return v, nil
+		}
+		if dispatchProviderKind(r.Provider, nil) == miniMaxCodeProvider || strings.HasPrefix(strings.TrimSpace(r.State), miniMaxCodeStatePrefix) {
+			v, err := miniMaxCodePollLogin(r.AuthLoginPollRequest, cpaSender{callbackID: r.CallbackID})
 			if err != nil {
 				return nil, pluginabi.NewError("auth_error", err.Error(), http.StatusBadRequest)
 			}
@@ -315,6 +363,16 @@ func handleMethod(method string, raw []byte) (any, error) {
 				return nil, pluginabi.NewError("refresh_error", err.Error(), http.StatusServiceUnavailable)
 			}
 			return v, nil
+		case miniMaxCodeProvider:
+			v, err := refreshMiniMaxCodeAuth(r.AuthRefreshRequest, cpaSender{callbackID: r.CallbackID})
+			if err != nil {
+				var detail *pluginabi.Error
+				if errors.As(err, &detail) {
+					return nil, detail
+				}
+				return nil, pluginabi.NewError("refresh_error", err.Error(), http.StatusServiceUnavailable)
+			}
+			return v, nil
 		default:
 			v, err := refreshCredential(r.AuthRefreshRequest, cpaSender{callbackID: r.CallbackID})
 			if err != nil {
@@ -340,6 +398,7 @@ func handleMethod(method string, raw []byte) (any, error) {
 				{"path": "/" + aiLogo, "menu": "", "description": "CodeBuddy mark for the WorkBuddy AI sign-in entry."},
 				{"path": "/" + zenMark, "menu": "", "description": "OpenCode Zen mark for the keyless sign-in entry."},
 				{"path": "/" + senseNovaMark, "menu": "", "description": "SenseNova provider mark."},
+				{"path": "/" + minimaxMark, "menu": "", "description": "MiniMax Code mark for the OAuth sign-in entries."},
 				{"path": "/omc.json", "menu": "", "description": "Public, optional OMC plugin declaration."},
 				{"path": "/automation", "menu": "OMC Free Tier 控制台", "description": "多厂商账号、模型、供应商与 WorkBuddy 自动化管理页。"},
 				{"path": "/automation.css", "menu": "", "description": "Management console stylesheet."},
@@ -379,6 +438,8 @@ func handleMethod(method string, raw []byte) (any, error) {
 			v, err = openCodeZenModelsForAuth(r.AuthModelRequest, sender)
 		case senseNovaProvider:
 			v, err = senseNovaModelsForAuth(r.AuthModelRequest, sender)
+		case miniMaxCodeProvider:
+			v, err = miniMaxCodeModelsForAuth(r.AuthModelRequest, sender)
 		default:
 			v, err = modelsForAuth(r.AuthModelRequest, sender)
 		}
@@ -403,6 +464,8 @@ func handleMethod(method string, raw []byte) (any, error) {
 			return opencodezen.FetchQuota(r.QuotaFetchRequest)
 		case senseNovaProvider:
 			return senseNovaQuotaFetch(r.QuotaFetchRequest)
+		case miniMaxCodeProvider:
+			return miniMaxCodeQuotaFetch(r.QuotaFetchRequest, cpaSender{callbackID: r.CallbackID})
 		default:
 			return quotaFetch(r.QuotaFetchRequest, cpaSender{callbackID: r.CallbackID})
 		}
@@ -416,6 +479,8 @@ func handleMethod(method string, raw []byte) (any, error) {
 			return opencodezen.ResetQuota()
 		case senseNovaProvider:
 			return pluginapi.QuotaResetResponse{}, pluginabi.NewError("not_supported", "SenseNova has no quota reset endpoint; manage points in the SenseNova console", http.StatusNotImplemented)
+		case miniMaxCodeProvider:
+			return pluginapi.QuotaResetResponse{}, pluginabi.NewError("not_supported", "MiniMax Code has no quota reset endpoint; manage the M Plan in the MiniMax console", http.StatusNotImplemented)
 		default:
 			return quotaReset(), nil
 		}
@@ -433,6 +498,8 @@ func handleMethod(method string, raw []byte) (any, error) {
 			return opencodezen.Execute(r.ExecutorRequest, sender)
 		case senseNovaProvider:
 			return executeSenseNova(r.ExecutorRequest, sender)
+		case miniMaxCodeProvider:
+			return executeMiniMaxCode(r.ExecutorRequest, sender)
 		default:
 			return execute(r.ExecutorRequest, sender)
 		}
@@ -450,6 +517,8 @@ func handleMethod(method string, raw []byte) (any, error) {
 			return opencodezen.ExecuteStream(r.ExecutorRequest, r.CallbackID, r.StreamID, sender)
 		case senseNovaProvider:
 			return executeSenseNovaStream(r.ExecutorRequest, r.CallbackID, r.StreamID, sender)
+		case miniMaxCodeProvider:
+			return executeMiniMaxCodeStream(r.ExecutorRequest, r.CallbackID, r.StreamID, sender)
 		default:
 			return executeStream(r.ExecutorRequest, r.CallbackID, r.StreamID, sender)
 		}
@@ -463,6 +532,8 @@ func handleMethod(method string, raw []byte) (any, error) {
 			return opencodezen.CountTokens()
 		case senseNovaProvider:
 			return countSenseNovaTokens()
+		case miniMaxCodeProvider:
+			return countMiniMaxCodeTokens()
 		default:
 			return countTokens()
 		}
@@ -479,6 +550,7 @@ func combinedStaticModels() pluginapi.ModelResponse {
 			{Provider: credentialProvider, Models: staticModels().Models},
 			{Provider: opencodezen.Provider(), Models: openCodeZenStaticModels().Models},
 			{Provider: senseNovaProvider, Models: senseNovaStaticModels().Models},
+			{Provider: miniMaxCodeProvider, Models: miniMaxCodeStaticModels().Models},
 		},
 	}
 }
@@ -486,7 +558,7 @@ func combinedStaticModels() pluginapi.ModelResponse {
 func filterOpenCodeZenModelResponse(v pluginapi.ModelResponse) pluginapi.ModelResponse {
 	kept := make([]pluginapi.ModelInfo, 0, len(v.Models))
 	for _, model := range v.Models {
-		if modelDisabled(opencodezen.Provider(), model.ID) {
+		if modelDisabled(opencodezen.Provider(), trimModelPrefix(model.ID)) {
 			continue
 		}
 		kept = append(kept, model)
@@ -503,14 +575,14 @@ func openCodeZenModelsForAuth(req pluginapi.AuthModelRequest, sender httpSender)
 	if err != nil {
 		return v, err
 	}
-	return filterOpenCodeZenModelResponse(v), nil
+	return qualifyModelResponse(opencodezen.Provider(), filterOpenCodeZenModelResponse(v)), nil
 }
 
 func openCodeZenStaticModels() pluginapi.ModelResponse {
 	if providerDisabled(opencodezen.Provider()) {
 		return pluginapi.ModelResponse{Provider: opencodezen.Provider(), Models: []pluginapi.ModelInfo{}}
 	}
-	return filterOpenCodeZenModelResponse(opencodezen.StaticModels())
+	return qualifyModelResponse(opencodezen.Provider(), filterOpenCodeZenModelResponse(opencodezen.StaticModels()))
 }
 
 func openCodeZenDisabledModelError(model string) error {

@@ -63,7 +63,8 @@ WorkBuddy，并预留了后续添加其它厂商免费服务（例如 Qoder、Tr
   OpenCode Zen Free 通过 OAuth 流程添加，SenseNova 支持多次提交不同 API Key 配置多个账号。
 - **模型**：按供应商查看已知模型目录，逐个或整家供应商启用/停用模型；修改写入
   `disabled_models`（`provider:model`）或对应 `exclude_models`，经 CPA 热重载生效。
-- **配置**：编辑 WorkBuddy 并发与版本、SenseNova 并发与 Base URL、OpenCode Zen 并发与版本。
+- **配置**：编辑 WorkBuddy 并发与版本、SenseNova 并发与 Base URL、OpenCode Zen 并发与版本，
+  以及对外模型 ID / 名称的供应商标识开关（`provider_model_prefix`）。
 - **WorkBuddy 自动化**：保留下述调度、手动运行、账号状态和执行记录功能。
 
 自动化页签的具体内容：

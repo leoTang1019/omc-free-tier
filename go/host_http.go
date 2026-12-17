@@ -43,8 +43,7 @@ func transportFailure(err error) error {
 	case strings.Contains(text, "context canceled"),
 		strings.Contains(text, "client closed"),
 		strings.Contains(text, "client disconnected"),
-		strings.Contains(text, "broken pipe"),
-		strings.Contains(text, "connection reset"):
+		strings.Contains(text, "broken pipe"):
 		return pluginabi.NewError("client_closed",
 			"the caller closed the request before WorkBuddy answered; a thinking model can take longer than a caller's timeout, so stream it instead",
 			499)
@@ -52,6 +51,13 @@ func transportFailure(err error) error {
 		strings.Contains(text, "timeout"),
 		strings.Contains(text, "timed out"):
 		return pluginabi.NewError("upstream_timeout", "WorkBuddy did not answer within the host's time limit", http.StatusGatewayTimeout)
+	case strings.Contains(text, "connection reset"),
+		strings.Contains(text, "connection refused"),
+		strings.Contains(text, "no such host"),
+		strings.Contains(text, "temporary failure in name resolution"),
+		strings.Contains(text, "network is unreachable"):
+		return pluginabi.NewError(pluginabi.ErrorCodeTransientTransport,
+			"WorkBuddy transport failed before an HTTP answer; another credential may retry the request", http.StatusBadGateway)
 	default:
 		return pluginabi.NewError("transport_error", "WorkBuddy upstream transport failed", 503)
 	}
@@ -228,8 +234,8 @@ func signHeaders(spec siteSpec, c credential, h http.Header) {
 // the OpenAI SDK it bundles and the Node its Electron runs it on. The CLI's
 // client has a 1200-second timeout and no retries of its own.
 const (
-	openAISDK    = "6.25.0"
-	electronNode = "v22.21.1"
+	openAISDK    = defaultOpenAISDKVer
+	electronNode = defaultElectronNode
 )
 
 // sdkPlatform maps Go's platform names to the ones the OpenAI SDK reports.

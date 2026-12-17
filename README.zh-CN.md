@@ -16,7 +16,7 @@
 <p align="center">
   面向 Oh-My-CPA 的多厂商免费额度 AI 插件，兼容
   <a href="https://github.com/router-for-me/CLIProxyAPI">CLIProxyAPI</a>：
-  WorkBuddy、WorkBuddy AI、SenseNova 与 OpenCode Zen Free
+  WorkBuddy、WorkBuddy AI、MiniMax Code、SenseNova 与 OpenCode Zen Free
 </p>
 
 <p align="center">
@@ -31,7 +31,7 @@
 </p>
 
 OMC Free Tier 是一个原生 CLIProxyAPI 多厂商插件，把多个免费 AI 服务统一接入同一个
-provider 集合：WorkBuddy / WorkBuddy AI OAuth、SenseNova 公测免费 API，以及 OpenCode
+provider 集合：WorkBuddy / WorkBuddy AI / MiniMax Code OAuth、SenseNova 公测免费 API，以及 OpenCode
 Zen 的免密免费模型。插件提供模型发现、OpenAI 兼容对话执行、标准化配额元数据和可选的
 WorkBuddy 服务端自动化，无需独立进程，也无需桌面客户端。
 
@@ -44,10 +44,19 @@ WorkBuddy 服务端自动化，无需独立进程，也无需桌面客户端。
 | --- | --- | --- | --- |
 | WorkBuddy（中国版） | `workbuddy` | OAuth 卡片 `workbuddy` | `https://copilot.tencent.com` |
 | WorkBuddy AI（国际版） | `workbuddy` | OAuth 卡片 `workbuddy-ai` | `https://www.workbuddy.ai` |
+| MiniMax Code（中国版） | `minimax-code` | OAuth 卡片 `minimax-code`（设备码） | `https://agent.minimax.cn` |
+| MiniMax Code（国际版） | `minimax-code` | OAuth 卡片 `minimax-code-global`（设备码） | `https://agent.minimax.io` |
 | SenseNova（公测免费） | `sensenova` | API Key 凭证文件（`"type": "sensenova"`） | `https://token.sensenova.cn/v1` |
 | OpenCode Zen Free | `opencode-zen-free` | 免密卡片 `opencode-zen-free`（首次轮询即完成） | `https://opencode.ai/inference/openai/v1` |
 
 各服务共用同一个插件后端，但凭证、模型列表、并发限制和配额边界彼此隔离。
+
+插件默认给每个对外发布的模型加上供应商标识：模型 ID 为 `workbuddy/<id>`、
+`workbuddy-ai/<id>`、`minimax-code/<id>`、`sensenova/<id>` 或 `opencode-zen-free/<id>`，显示名以供应商名称
+开头，例如 `SenseNova · GLM-5.3`、`WorkBuddy AI · GLM-5.3`。这样在 Codex 等客户端的
+模型选择器中，同一上游模型由不同供应商提供时也能区分并精确路由到所选供应商。执行器
+在发往上游前会去掉供应商标识，上游目录 key 仍保持原样。将 `provider_model_prefix`
+设为 `false` 可恢复原来的无前缀模型 ID 和显示名。
 
 ## WorkBuddy 与 WorkBuddy AI
 
@@ -70,6 +79,26 @@ WorkBuddy 分为两个版本，它们是不同主机上的不同账号。两者�
 - 可选的云服务器端自动化默认关闭：按凭证定时执行每日签到、任务中心自动接单/领奖和成长
   中心福利，支持失败退避、启动补跑以及与宿主共享单飞的 refresh token 轮换，并由插件的
   多提供商控制台统一管理。详见 [docs/AUTOMATION.md](docs/AUTOMATION.md)。
+
+## MiniMax Code
+
+MiniMax Code 使用 OAuth 2.0 设备码 + PKCE 流程（`mcode-public`、scope
+`agent.default`、audience `agent-backend`）。两个卡片分别对应中国站与国际站账号：
+`minimax-code`（`account.minimax.cn`）与 `minimax-code-global`
+（`account.minimax.io`）。两者都保存 `"type": "minimax-code"`，并在 `region`
+（`cn` / `global`）与 `oauth_provider` 中记录站点。
+
+- Refresh token 只能使用一次。同一凭证的并发刷新会合并为一次换取，进程内还会短期记住已
+  消费的 refresh token，避免宿主旧快照再次消费导致账号失效。
+- 模型发现读取账号所属站点的 `GET /mavis/api/v1/models` 快照，过滤纯媒体模型；发现失败时
+  回退到内置聊天模型目录（MiniMax M4、M3.1 Flash、M3、M2.7）。
+- 对话通过 Anthropic Messages 网关 `POST /mavis/api/v1/llm/v1/messages` 执行，并携带
+  MiniMax Code 需要的管理头（`Authorization: Bearer …`、`x-api-key: sk-xxx`、
+  `X-Mavis-*`、`anthropic-version`）。执行器在 OpenAI 与 Anthropic 间双向转换，覆盖流式
+  SSE、图片、工具调用、reasoning 与 usage。
+- 配置位于 `minimax_code`：`max_concurrency`（默认 2）、`region`、可选 `base_url` 和
+  `exclude_models`。可用时从对应站点平台读取 M Plan 配额；按量余额仍在控制台查看。
+  不支持 token 计数和配额重置。
 
 ## SenseNova 公测免费 API
 
@@ -127,8 +156,8 @@ plugins:
       enabled: true
 ```
 
-从插件商店安装 `omc-free-tier`，随后即可使用 WorkBuddy / WorkBuddy AI / OpenCode Zen Free
-的 OAuth 卡片，并按上文添加 SenseNova API Key 凭证文件。
+从插件商店安装 `omc-free-tier`，随后即可使用 WorkBuddy / WorkBuddy AI / MiniMax Code /
+OpenCode Zen Free 的 OAuth 卡片，并按上文添加 SenseNova API Key 凭证文件。
 
 ## 图形化管理控制台
 
@@ -137,15 +166,17 @@ plugins:
 所有数据与操作都通过 CPA 受认证管理接口完成：
 
 - **概览**：启用/停用各供应商，查看账号数、模型数以及 WorkBuddy 自动化摘要。
-- **账号**：统一列出、启停、刷新和删除各供应商凭证；支持 WorkBuddy、WorkBuddy AI 和
-  OpenCode Zen Free 的 OAuth 添加流程，以及多次提交不同 SenseNova API Key 来配置多账号。
+- **账号**：统一列出、启停、刷新和删除各供应商凭证；支持 WorkBuddy、WorkBuddy AI、
+  MiniMax Code 中国版/国际版和 OpenCode Zen Free 的 OAuth 添加流程，以及多次提交不同
+  SenseNova API Key 来配置多账号。
 - **模型**：按供应商查看模型目录，可逐个启停或整家供应商一键启停；修改写入
   `disabled_models` / `exclude_models`，由 CPA 热重载插件生效。
 - **配置**：编辑 WorkBuddy 并发与客户端版本、SenseNova 并发与 Base URL、OpenCode Zen
-  并发与版本。
+  并发与版本、MiniMax Code 并发/站点/Gateway 地址，以及 Codex 等客户端中模型 ID /
+  名称的供应商标识开关。
 - **WorkBuddy 自动化**：保留原有调度、手动运行、账号状态与执行记录界面。
 
-WorkBuddy、WorkBuddy AI 和 SenseNova 均支持任意数量的账号或 Key；OpenCode Zen Free
+WorkBuddy、WorkBuddy AI、MiniMax Code 和 SenseNova 均支持任意数量的账号或 Key；OpenCode Zen Free
 只有一个共享免密凭证，重复添加会替换该凭证。停用供应商或模型不会删除凭证和配置，只是
 停止向 CPA 发布对应模型并拒绝执行。
 
@@ -160,12 +191,18 @@ WorkBuddy、WorkBuddy AI 和 SenseNova 均支持任意数量的账号或 Key；O
 | 字段 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `site` | enum | `workbuddy` | 登录未指定入口时的 WorkBuddy 兜底版本：`workbuddy` 或 `workbuddy-ai` |
-| `max_concurrency` | integer | `3` | WorkBuddy 每凭证并发请求数（1–100） |
-| `app_version` | string | `5.9.3` | WorkBuddy 客户端在 `User-Agent` 中声明的桌面端版本 |
-| `cli_version` | string | `2.165.0` | WorkBuddy 客户端在 `User-Agent` 中声明的 CLI 版本 |
+| `max_concurrency` | integer | `2` | WorkBuddy 中国版每凭证并发请求数（1–100） |
+| `intl_max_concurrency` | integer | `1` | WorkBuddy AI 每凭证并发请求数（1–100） |
+| `app_version` | string | `5.13.1` | WorkBuddy 中国版客户端在 `User-Agent` 中声明的桌面端版本 |
+| `cli_version` | string | `2.185.0` | WorkBuddy 中国版客户端在 `User-Agent` 中声明的 CLI 版本 |
+| `intl_app_version` | string | `5.12.5` | WorkBuddy AI 客户端在 `User-Agent` 中声明的桌面端版本 |
+| `intl_cli_version` | string | `2.181.0` | WorkBuddy AI 客户端在 `User-Agent` 中声明的 CLI 版本 |
+| `risk_control` | object | 关闭 | 可选 WorkBuddy RPM/TPM/请求抖动/全局并发准入限制；插件本地限制不会冷却凭证 |
 | `exclude_models` | array | `[]` | WorkBuddy 永不发布的模型 ID |
-| `disabled_providers` | array | `[]` | 在路由层停用的供应商实例：`workbuddy`、`workbuddy-ai`、`sensenova`、`opencode-zen-free` |
-| `disabled_models` | array | `[]` | 在路由层停用的模型，格式为 `provider:model`（例如 `sensenova:glm-5.3`） |
+| `sanitize_fingerprints` | boolean | `true` | 清洗会触发 WorkBuddy `11128` 的已知编码代理指纹模板 |
+| `provider_model_prefix` | boolean | `true` | 给对外发布的模型 ID 和显示名加上供应商标识（如 `workbuddy-ai/glm-5.3`、`WorkBuddy AI · GLM-5.3`）；设为 `false` 可保留无前缀的旧 ID 与名称 |
+| `disabled_providers` | array | `[]` | 在路由层停用的供应商实例：`workbuddy`、`workbuddy-ai`、`sensenova`、`opencode-zen-free`、`minimax-code` |
+| `disabled_models` | array | `[]` | 在路由层停用的模型，格式为 `provider:model`，模型部分使用不带供应商前缀的原始目录 ID（例如 `sensenova:glm-5.3`，不受 `provider_model_prefix` 影响） |
 | `automation` | object | 关闭 | WorkBuddy 签到 / 任务中心 / 成长中心自动化；见 [docs/AUTOMATION.md](docs/AUTOMATION.md) |
 | `opencode_zen.max_concurrency` | integer | `2` | OpenCode Zen 每凭证并发请求数（1–100） |
 | `opencode_zen.opencode_version` | string | `2.2.5` | `User-Agent` 中声明的最低 OpenCode 版本 |
@@ -173,6 +210,10 @@ WorkBuddy、WorkBuddy AI 和 SenseNova 均支持任意数量的账号或 Key；O
 | `sensenova.max_concurrency` | integer | `1` | SenseNova 每凭证并发请求数（1–100） |
 | `sensenova.base_url` | string | `https://token.sensenova.cn/v1` | SenseNova OpenAI 兼容 API 基址 |
 | `sensenova.exclude_models` | array | `[]` | SenseNova 永不发布的模型 ID |
+| `minimax_code.max_concurrency` | integer | `2` | MiniMax Code 每凭证并发请求数（1–100） |
+| `minimax_code.region` | enum | `cn` | 登录未指定入口时的 MiniMax Code 兜底站点：`cn` 或 `global` |
+| `minimax_code.base_url` | string | 空 | 可选 MiniMax Code Gateway 基址覆盖 |
+| `minimax_code.exclude_models` | array | `[]` | MiniMax Code 永不发布的模型 ID |
 
 WorkBuddy 会拒绝 `User-Agent` 不以 `WorkBuddy/<version>` 开头的对话（错误 `10085`），
 因此其版本字段保持可配置。
@@ -180,7 +221,7 @@ WorkBuddy 会拒绝 `User-Agent` 不以 `WorkBuddy/<version>` 开头的对话（
 ## 公共资源与安全
 
 公共插件资源都是被动 GET 字节：`logo.png`、`workbuddy.svg`、`codebuddy-color.svg`、
-`zen.png`、`sensenova.png`、可选的 `omc.json` 声明，以及多提供商控制台页面
+`zen.png`、`sensenova.png`、`minimax.png`、可选的 `omc.json` 声明，以及多提供商控制台页面
 （`automation`、`automation.css`、`automation.js`）。这些路由不能发起登录、读取认证目录、
 调用宿主回调，也不会根据查询参数执行动作。
 
@@ -233,6 +274,7 @@ assets/workbuddy.svg        WorkBuddy 标识
 assets/codebuddy-color.svg  WorkBuddy AI 的 CodeBuddy 标识
 assets/zen.png              OpenCode Zen 标识
 assets/sensenova.png        SenseNova 标识
+assets/minimax.png          MiniMax Code 标识
 go/                         公共分发、WorkBuddy 与 SenseNova 实现及测试
 go/internal/opencodezen/    OpenCode Zen 协议、发现、请求加工与测试
 go/assets/                  内嵌资源、omc.json 与管理控制台界面

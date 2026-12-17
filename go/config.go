@@ -17,8 +17,12 @@ import (
 // User-Agent does not start "WorkBuddy/<version>" (error 10085), so both are
 // configuration: a vendor build bump is a config change, not a new release.
 const (
-	defaultAppVersion = "5.9.3"
-	defaultCLIVersion = "2.165.0"
+	defaultAppVersion   = "5.13.1"
+	defaultCLIVersion   = "2.185.0"
+	defaultAIAppVersion = "5.12.5"
+	defaultAICLIVersion = "2.181.0"
+	defaultOpenAISDKVer = "7.39.0"
+	defaultElectronNode = "v22.21.1"
 )
 
 type config struct {
@@ -26,18 +30,32 @@ type config struct {
 	Site string `yaml:"site"`
 	// MaxConcurrency bounds simultaneous requests per credential.
 	MaxConcurrency int `yaml:"max_concurrency"`
+	// IntMaxConcurrency bounds simultaneous requests for workbuddy-ai.
+	IntMaxConcurrency int `yaml:"intl_max_concurrency"`
 	// AppVersion is the WorkBuddy desktop version the client claims.
 	AppVersion string `yaml:"app_version"`
 	// CLIVersion is the CLI version the client claims.
 	CLIVersion string `yaml:"cli_version"`
+	// IntAppVersion and IntCLIVersion are the international build's defaults.
+	IntAppVersion string `yaml:"intl_app_version"`
+	IntCLIVersion string `yaml:"intl_cli_version"`
 	// ExcludeModels are model ids this plugin never advertises. WorkBuddy's
 	// product config lists models an account's plan does not include, and the
 	// only way to learn that is to be refused; naming them here keeps them out
 	// of the list from the first request, so CPA never routes one to this
 	// credential.
 	ExcludeModels []string `yaml:"exclude_models"`
+	// SanitizeFingerprints rewrites known client-template fingerprints that
+	// WorkBuddy's request inspector mistakes for an unapproved channel.
+	SanitizeFingerprints bool `yaml:"sanitize_fingerprints"`
+	// ProviderModelPrefix qualifies every advertised model id and display name
+	// with its provider instance, so identical models from different providers
+	// stay distinguishable in Codex and route to the chosen provider.
+	ProviderModelPrefix bool `yaml:"provider_model_prefix"`
+	// RiskControl contains optional client-side admission limits for WorkBuddy.
+	RiskControl riskControlConfig `yaml:"risk_control"`
 	// DisabledProviders names provider instances this plugin does not route:
-	// workbuddy, workbuddy-ai, sensenova or opencode-zen-free.
+	// workbuddy, workbuddy-ai, sensenova, opencode-zen-free or minimax-code.
 	DisabledProviders []string `yaml:"disabled_providers"`
 	// DisabledModels names provider-scoped models this plugin never advertises
 	// or executes. Each entry is "provider:model"; existing per-provider
@@ -51,6 +69,17 @@ type config struct {
 }
 
 type automationStringList []string
+
+// riskControlConfig adds spacing and budget limits on the plugin side. CPA owns
+// credential selection and cooldowns; these limits reduce how often a WorkBuddy
+// account is exposed to admission failures in the first place.
+type riskControlConfig struct {
+	Enabled              bool `yaml:"enabled"`
+	MaxGlobalConcurrency int  `yaml:"max_global_concurrency"`
+	MaxRPM               int  `yaml:"max_rpm"`
+	MaxTPM               int  `yaml:"max_tpm"`
+	JitterMilliseconds   int  `yaml:"jitter_milliseconds"`
+}
 
 func (s *automationStringList) UnmarshalYAML(value *yaml.Node) error {
 	switch value.Kind {
@@ -247,10 +276,19 @@ var currentConfig = defaults()
 
 func defaults() config {
 	return config{
-		Site:           siteWorkBuddy,
-		MaxConcurrency: 3,
-		AppVersion:     defaultAppVersion,
-		CLIVersion:     defaultCLIVersion,
+		Site:                 siteWorkBuddy,
+		MaxConcurrency:       3,
+		IntMaxConcurrency:    1,
+		AppVersion:           defaultAppVersion,
+		CLIVersion:           defaultCLIVersion,
+		IntAppVersion:        defaultAIAppVersion,
+		IntCLIVersion:        defaultAICLIVersion,
+		ProviderModelPrefix:  true,
+		SanitizeFingerprints: true,
+		RiskControl: riskControlConfig{
+			MaxGlobalConcurrency: 6,
+			JitterMilliseconds:   1500,
+		},
 	}
 }
 
@@ -273,11 +311,32 @@ func configure(raw []byte) error {
 	if c.MaxConcurrency < 1 || c.MaxConcurrency > 100 {
 		return fmt.Errorf("invalid workbuddy plugin configuration: max_concurrency must be 1-100")
 	}
+	if c.IntMaxConcurrency < 1 || c.IntMaxConcurrency > 100 {
+		return fmt.Errorf("invalid workbuddy plugin configuration: intl_max_concurrency must be 1-100")
+	}
+	if c.RiskControl.MaxGlobalConcurrency < 1 || c.RiskControl.MaxGlobalConcurrency > 100 {
+		return fmt.Errorf("invalid workbuddy plugin configuration: risk_control.max_global_concurrency must be 1-100")
+	}
+	if c.RiskControl.MaxRPM < 0 {
+		return fmt.Errorf("invalid workbuddy plugin configuration: risk_control.max_rpm must be zero or positive")
+	}
+	if c.RiskControl.MaxTPM < 0 {
+		return fmt.Errorf("invalid workbuddy plugin configuration: risk_control.max_tpm must be zero or positive")
+	}
+	if c.RiskControl.JitterMilliseconds < 0 || c.RiskControl.JitterMilliseconds > 60000 {
+		return fmt.Errorf("invalid workbuddy plugin configuration: risk_control.jitter_milliseconds must be 0-60000")
+	}
 	var err error
 	if c.AppVersion, err = cleanVersion(c.AppVersion, "app_version"); err != nil {
 		return err
 	}
 	if c.CLIVersion, err = cleanVersion(c.CLIVersion, "cli_version"); err != nil {
+		return err
+	}
+	if c.IntAppVersion, err = cleanVersion(c.IntAppVersion, "intl_app_version"); err != nil {
+		return err
+	}
+	if c.IntCLIVersion, err = cleanVersion(c.IntCLIVersion, "intl_cli_version"); err != nil {
 		return err
 	}
 	excluded, err := cleanModelList(c.ExcludeModels)
@@ -304,6 +363,9 @@ func configure(raw []byte) error {
 		return err
 	}
 	if err := configureSenseNova(raw); err != nil {
+		return err
+	}
+	if err := configureMiniMaxCode(raw); err != nil {
 		return err
 	}
 	configMu.Lock()
@@ -359,12 +421,16 @@ func modelExcluded(model string) bool {
 // pluginProviderOrder is the stable order used by configuration validation and
 // the management console. WorkBuddy's two builds are separate provider
 // instances even though they share one CPA credential key.
-var pluginProviderOrder = []string{siteWorkBuddy, siteWorkBuddyAI, senseNovaProvider, opencodezen.Provider()}
+var pluginProviderOrder = []string{siteWorkBuddy, siteWorkBuddyAI, senseNovaProvider, opencodezen.Provider(), miniMaxCodeProvider}
 
 func normalizePluginProviderID(raw string) (string, bool) {
 	id := strings.ToLower(strings.TrimSpace(raw))
 	if id == "workbuddyai" {
 		id = siteWorkBuddyAI
+	}
+	switch id {
+	case "minimax", "mcode", miniMaxCodeGlobalEntry, "minimax-code-intl":
+		id = miniMaxCodeProvider
 	}
 	for _, allowed := range pluginProviderOrder {
 		if id == allowed {
@@ -499,7 +565,12 @@ func configuredSpec(id string) (siteSpec, bool) {
 		return s, false
 	}
 	cfg := getConfig()
-	s.App = cfg.AppVersion
-	s.CLI = cfg.CLIVersion
+	if s.AI {
+		s.App = cfg.IntAppVersion
+		s.CLI = cfg.IntCLIVersion
+	} else {
+		s.App = cfg.AppVersion
+		s.CLI = cfg.CLIVersion
+	}
 	return s, true
 }
