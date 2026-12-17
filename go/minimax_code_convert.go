@@ -763,6 +763,17 @@ func (c *miniMaxCodeStreamConverter) appendDelta(delta map[string]any, finish an
 	return append(role, raw), nil
 }
 
+func miniMaxCodeToolArguments(value any) string {
+	if value == nil {
+		return ""
+	}
+	raw, err := json.Marshal(value)
+	if err != nil || len(raw) == 0 || string(raw) == "null" || string(raw) == "{}" {
+		return ""
+	}
+	return string(raw)
+}
+
 func (c *miniMaxCodeStreamConverter) processBlock(index int, block map[string]any, initial bool) ([][]byte, error) {
 	if block == nil {
 		return nil, nil
@@ -778,7 +789,7 @@ func (c *miniMaxCodeStreamConverter) processBlock(index int, block map[string]an
 			toolID := firstNonEmpty(miniMaxCodeFirstString(block, "id"), fmt.Sprintf("toolu_%d", state.toolIndex))
 			name := firstNonEmpty(miniMaxCodeFirstString(block, "name"), "tool")
 			c.answered = true
-			return c.appendDelta(map[string]any{
+			chunks, err := c.appendDelta(map[string]any{
 				"tool_calls": []any{map[string]any{
 					"index":    state.toolIndex,
 					"id":       toolID,
@@ -786,6 +797,22 @@ func (c *miniMaxCodeStreamConverter) processBlock(index int, block map[string]an
 					"function": map[string]any{"name": name, "arguments": ""},
 				}},
 			}, nil)
+			if err != nil {
+				return nil, err
+			}
+			if arguments := miniMaxCodeToolArguments(block["input"]); arguments != "" {
+				more, err := c.appendDelta(map[string]any{
+					"tool_calls": []any{map[string]any{
+						"index":    state.toolIndex,
+						"function": map[string]any{"arguments": arguments},
+					}},
+				}, nil)
+				if err != nil {
+					return nil, err
+				}
+				chunks = append(chunks, more...)
+			}
+			return chunks, nil
 		case "text":
 			c.blocks[index] = state
 			if text := miniMaxCodeRawString(block["text"]); text != "" {

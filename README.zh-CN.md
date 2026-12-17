@@ -84,20 +84,21 @@ WorkBuddy 分为两个版本，它们是不同主机上的不同账号。两者�
 
 MiniMax Code 使用 OAuth 2.0 设备码 + PKCE 流程（`mcode-public`、scope
 `agent.default`、audience `agent-backend`）。两个卡片分别对应中国站与国际站账号：
-`minimax-code`（`account.minimax.cn`）与 `minimax-code-global`
+`minimax-code`（`account.minimax.cn`，统一手机号登录）与 `minimax-code-global`
 （`account.minimax.io`）。两者都保存 `"type": "minimax-code"`，并在 `region`
 （`cn` / `global`）与 `oauth_provider` 中记录站点。
 
 - Refresh token 只能使用一次。同一凭证的并发刷新会合并为一次换取，进程内还会短期记住已
   消费的 refresh token，避免宿主旧快照再次消费导致账号失效。
-- 模型发现读取账号所属站点的 `GET /mavis/api/v1/models` 快照，过滤纯媒体模型；发现失败时
-  回退到内置聊天模型目录（MiniMax M4、M3.1 Flash、M3、M2.7）。
+- 模型发现读取账号所属站点的 `GET /mavis/api/v1/models` 快照，遵循快照 TTL，过滤纯媒体
+  模型；发现失败时回退到内置聊天模型目录（MiniMax M4、M3.1 Flash、M3）。
 - 对话通过 Anthropic Messages 网关 `POST /mavis/api/v1/llm/v1/messages` 执行，并携带
   MiniMax Code 需要的管理头（`Authorization: Bearer …`、`x-api-key: sk-xxx`、
   `X-Mavis-*`、`anthropic-version`）。执行器在 OpenAI 与 Anthropic 间双向转换，覆盖流式
   SSE、图片、工具调用、reasoning 与 usage。
 - 配置位于 `minimax_code`：`max_concurrency`（默认 2）、`region`、可选 `base_url` 和
-  `exclude_models`。可用时从对应站点平台读取 M Plan 配额；按量余额仍在控制台查看。
+  `exclude_models`。M Plan 配额先解析个人工作区和分组，可用时再从对应站点平台读取；
+  按量余额仍在控制台查看。
   不支持 token 计数和配额重置。
 
 ## SenseNova 公测免费 API

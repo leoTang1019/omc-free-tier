@@ -78,17 +78,34 @@ func (c miniMaxCodeCredential) normalized() miniMaxCodeCredential {
 		c.Expires = c.ExpiresAt
 	}
 	c.ExpiresAt = 0
-	if region, ok := normalizeMiniMaxCodeRegion(c.Region); ok {
-		c.Region = region
-	} else if region, ok := normalizeMiniMaxCodeRegion(c.OAuthProvider); ok {
-		c.Region = region
-	} else if region, ok := normalizeMiniMaxCodeRegion(c.Type); ok {
-		c.Region = region
-	} else {
-		c.Region = getMiniMaxCodeConfig().Region
-	}
+	c.Region = miniMaxCodeCredentialRegion(c.Region, c.OAuthProvider, "", c.Type)
 	c.OAuthProvider = miniMaxCodeSiteForRegion(c.Region).Entry
 	return c
+}
+
+// miniMaxCodeCredentialRegion resolves a persisted credential region from its
+// explicit region, then from provider aliases such as minimax-code-global.
+func miniMaxCodeCredentialRegion(region, oauthProvider, fallback, credentialType string) string {
+	if strings.TrimSpace(region) != "" {
+		if value, ok := normalizeMiniMaxCodeRegion(region); ok {
+			return value
+		}
+	}
+	for _, candidate := range []string{oauthProvider, fallback, credentialType} {
+		if strings.TrimSpace(candidate) == "" {
+			continue
+		}
+		if site, ok := miniMaxCodeSiteForEntry(candidate); ok {
+			return site.Region
+		}
+		if value, ok := normalizeMiniMaxCodeRegion(candidate); ok {
+			return value
+		}
+	}
+	if value, ok := normalizeMiniMaxCodeRegion(getMiniMaxCodeConfig().Region); ok {
+		return value
+	}
+	return miniMaxCodeDefaultRegion
 }
 
 func miniMaxCodeFallbackRegion(provider string) string {
@@ -104,7 +121,7 @@ func parseMiniMaxCodeCredential(raw []byte, fallbackRegion string) (miniMaxCodeC
 		return c, errors.New("invalid MiniMax Code credential")
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Type)) {
-	case "", miniMaxCodeProvider, miniMaxCodeGlobalEntry, "mcode":
+	case "", miniMaxCodeProvider, miniMaxCodeGlobalEntry, "minimax-code-intl", "mcode", "minimax":
 	default:
 		return c, errors.New("invalid MiniMax Code credential")
 	}
@@ -112,15 +129,16 @@ func parseMiniMaxCodeCredential(raw []byte, fallbackRegion string) (miniMaxCodeC
 		return c, errors.New("invalid MiniMax Code credential")
 	}
 	regionRaw := strings.TrimSpace(c.Region)
-	if regionRaw == "" {
-		regionRaw = firstNonEmpty(c.OAuthProvider, c.Type, fallbackRegion, getMiniMaxCodeConfig().Region)
+	if regionRaw != "" {
+		region, ok := normalizeMiniMaxCodeRegion(regionRaw)
+		if !ok {
+			return c, errors.New("invalid MiniMax Code credential")
+		}
+		c.Region = region
+	} else {
+		c.Region = miniMaxCodeCredentialRegion("", c.OAuthProvider, fallbackRegion, c.Type)
 	}
-	region, ok := normalizeMiniMaxCodeRegion(regionRaw)
-	if !ok {
-		return c, errors.New("invalid MiniMax Code credential")
-	}
-	c.Region = region
-	c.OAuthProvider = miniMaxCodeSiteForRegion(region).Entry
+	c.OAuthProvider = miniMaxCodeSiteForRegion(c.Region).Entry
 	if value := strings.TrimSpace(c.BaseURL); value != "" {
 		base, err := cleanMiniMaxCodeBaseURL(value)
 		if err != nil {
@@ -224,7 +242,7 @@ func parseMiniMaxCodeAuth(req pluginapi.AuthParseRequest) pluginapi.AuthParseRes
 		return pluginapi.AuthParseResponse{}
 	}
 	switch strings.ToLower(strings.TrimSpace(persisted.Type)) {
-	case miniMaxCodeProvider, miniMaxCodeGlobalEntry, "mcode":
+	case miniMaxCodeProvider, miniMaxCodeGlobalEntry, "minimax-code-intl", "mcode", "minimax":
 	default:
 		return pluginapi.AuthParseResponse{}
 	}
@@ -338,6 +356,35 @@ func miniMaxCodeVerificationURL(raw, userCode string) (string, error) {
 	return parsed.String(), nil
 }
 
+func miniMaxCodeLoginURL(raw, userCode, region string) (string, error) {
+	verificationURL, err := miniMaxCodeVerificationURL(raw, userCode)
+	if err != nil {
+		return "", err
+	}
+	if region != "cn" {
+		return verificationURL, nil
+	}
+	parsed, err := url.Parse(verificationURL)
+	if err != nil {
+		return "", errors.New("MiniMax Code returned an invalid sign-in page")
+	}
+	redirectQuery := parsed.Query()
+	redirectQuery.Set("client_id", miniMaxCodeClientID)
+	parsed.RawQuery = redirectQuery.Encode()
+	loginRedirect := parsed.EscapedPath()
+	if parsed.RawQuery != "" {
+		loginRedirect += "?" + parsed.RawQuery
+	}
+	if parsed.Fragment != "" {
+		loginRedirect += "#" + parsed.Fragment
+	}
+	loginURL := *parsed
+	loginURL.Path = "/unified-login"
+	loginURL.Fragment = ""
+	loginURL.RawQuery = url.Values{"login_redirect": {loginRedirect}}.Encode()
+	return loginURL.String(), nil
+}
+
 func miniMaxCodeStartLogin(req pluginapi.AuthLoginStartRequest, sender httpSender) (pluginapi.AuthLoginStartResponse, error) {
 	var out pluginapi.AuthLoginStartResponse
 	site, err := miniMaxCodeResolveLoginSite(req)
@@ -408,7 +455,7 @@ func miniMaxCodeStartLogin(req pluginapi.AuthLoginStartRequest, sender httpSende
 		}
 		interval = time.Duration(value * float64(time.Second))
 	}
-	loginURL, err := miniMaxCodeVerificationURL(verification, userCode)
+	loginURL, err := miniMaxCodeLoginURL(verification, userCode, site.Region)
 	if err != nil {
 		return out, err
 	}

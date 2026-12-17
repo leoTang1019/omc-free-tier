@@ -1,16 +1,26 @@
 package main
 
 import (
+	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
+)
+
+const (
+	miniMaxCodeQuotaLegacyPath    = "/v1/api/openplatform/coding_plan/remains?business=Agent&device_platform=desktop"
+	miniMaxCodeQuotaCurrentCNPath = "/backend/account/token_plan/remains_percent"
+	miniMaxCodeMatrixSalt         = "I*7Cf%WZ#S&%1RlZJ&C2"
 )
 
 type miniMaxCodeQuotaRemain struct {
@@ -36,13 +46,318 @@ type miniMaxCodeQuotaRemain struct {
 	WeeklyBoostPermille  *float64 `json:"weekly_boost_permille"`
 }
 
+type miniMaxCodeQuotaMembership struct {
+	GroupID      string
+	HasTokenPlan *bool
+}
+
+type miniMaxCodeQuotaWorkspace struct {
+	id         any
+	membership miniMaxCodeQuotaMembership
+}
+
+func miniMaxCodeQuotaSubscription(site miniMaxCodeSite) *pluginapi.QuotaSubscription {
+	return &pluginapi.QuotaSubscription{
+		Plan:     "MiniMax Code M Plan",
+		TierName: miniMaxCodeRegionName(site.Region),
+	}
+}
+
+func miniMaxCodeQuotaCandidates(site miniMaxCodeSite, override string) ([]string, error) {
+	base, err := miniMaxCodeQuotaBase(site, override)
+	if err != nil {
+		return nil, err
+	}
+	base = strings.TrimRight(base, "/")
+	candidates := []string{base + miniMaxCodeQuotaLegacyPath}
+	if strings.TrimSpace(override) == "" && site.Region == "cn" {
+		candidates = append(candidates, "https://www.minimax.cn"+miniMaxCodeQuotaCurrentCNPath)
+	}
+	return candidates, nil
+}
+
+func miniMaxCodeQuotaMembershipFromMap(source map[string]any) miniMaxCodeQuotaMembership {
+	var out miniMaxCodeQuotaMembership
+	if source == nil {
+		return out
+	}
+	out.GroupID = miniMaxCodeFirstScalarString(source, "op_group_id", "group_id")
+	if value, ok := miniMaxCodeAsBool(source["has_token_plan"]); ok {
+		out.HasTokenPlan = &value
+	}
+	return out
+}
+
+func miniMaxCodeQuotaMergeMembership(first, second miniMaxCodeQuotaMembership) miniMaxCodeQuotaMembership {
+	out := miniMaxCodeQuotaMembership{GroupID: firstNonEmpty(first.GroupID, second.GroupID)}
+	switch {
+	case first.HasTokenPlan != nil && *first.HasTokenPlan:
+		out.HasTokenPlan = first.HasTokenPlan
+	case second.HasTokenPlan != nil && *second.HasTokenPlan:
+		out.HasTokenPlan = second.HasTokenPlan
+	case first.HasTokenPlan != nil:
+		out.HasTokenPlan = first.HasTokenPlan
+	case second.HasTokenPlan != nil:
+		out.HasTokenPlan = second.HasTokenPlan
+	}
+	return out
+}
+
+func miniMaxCodeQuotaMembershipFromBody(body map[string]any) miniMaxCodeQuotaMembership {
+	root := miniMaxCodeQuotaMembershipFromMap(body)
+	data := miniMaxCodeAsMap(body["data"])
+	return miniMaxCodeQuotaMergeMembership(root, miniMaxCodeQuotaMembershipFromMap(data))
+}
+
+func miniMaxCodeQuotaWorkspaceID(value any) (any, bool) {
+	switch typed := value.(type) {
+	case string:
+		if text := strings.TrimSpace(typed); text != "" {
+			return text, true
+		}
+	case float64:
+		if !math.IsNaN(typed) && !math.IsInf(typed, 0) && typed >= 0 {
+			return typed, true
+		}
+	case int:
+		if typed >= 0 {
+			return typed, true
+		}
+	case int64:
+		if typed >= 0 {
+			return typed, true
+		}
+	case json.Number:
+		if number, err := typed.Float64(); err == nil && number >= 0 {
+			return number, true
+		}
+	}
+	return nil, false
+}
+
+func miniMaxCodeQuotaPersonalWorkspace(body map[string]any) *miniMaxCodeQuotaWorkspace {
+	if body == nil {
+		return nil
+	}
+	data := miniMaxCodeAsMap(body["data"])
+	workspaces, _ := body["workspaces"].([]any)
+	if len(workspaces) == 0 && data != nil {
+		workspaces, _ = data["workspaces"].([]any)
+	}
+	for _, raw := range workspaces {
+		workspace := miniMaxCodeAsMap(raw)
+		if workspace == nil {
+			continue
+		}
+		kind, ok := miniMaxCodeAsNumber(workspace["workspace_type"])
+		if !ok || kind != 0 {
+			continue
+		}
+		id, ok := miniMaxCodeQuotaWorkspaceID(workspace["workspace_id"])
+		if !ok {
+			continue
+		}
+		return &miniMaxCodeQuotaWorkspace{
+			id:         id,
+			membership: miniMaxCodeQuotaMembershipFromMap(workspace),
+		}
+	}
+	return nil
+}
+
+func miniMaxCodeMD5(value string) string {
+	sum := md5.Sum([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+// miniMaxCodeEncodeURIComponent matches JavaScript's encodeURIComponent for
+// the ASCII paths and query strings used by MiniMax's signed matrix endpoints.
+func miniMaxCodeEncodeURIComponent(value string) string {
+	var builder strings.Builder
+	for index := 0; index < len(value); index++ {
+		ch := value[index]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+			ch == '-' || ch == '_' || ch == '.' || ch == '!' || ch == '~' || ch == '*' || ch == '\'' || ch == '(' || ch == ')' {
+			builder.WriteByte(ch)
+			continue
+		}
+		builder.WriteByte('%')
+		const hexDigits = "0123456789ABCDEF"
+		builder.WriteByte(hexDigits[ch>>4])
+		builder.WriteByte(hexDigits[ch&0x0f])
+	}
+	return builder.String()
+}
+
+func miniMaxCodeMatrixQuery(site miniMaxCodeSite, now time.Time, realUserID string) string {
+	language := strings.TrimSpace(site.Lang)
+	if language == "" {
+		language = "zh"
+		if site.Region == "global" {
+			language = "en"
+		}
+	}
+	region := strings.TrimSpace(site.QueryRegion)
+	if region == "" {
+		region = "cn"
+		if site.Region == "global" {
+			region = "en"
+		}
+	}
+	if strings.TrimSpace(realUserID) == "" {
+		realUserID = "0"
+	}
+	pairs := [][2]string{
+		{"device_platform", "web"},
+		{"biz_id", "3"},
+		{"app_id", "3001"},
+		{"version_code", "22201"},
+		{"unix", strconv.FormatInt(now.UnixMilli(), 10)},
+		{"timezone_offset", miniMaxCodeTimezoneOffset()},
+		{"sys_language", language},
+		{"lang", language},
+		{"device_id", "0"},
+		{"user_id", realUserID},
+		{"client", "desktop"},
+		{"region", region},
+		{"is_desktop", "1"},
+	}
+	parts := make([]string, 0, len(pairs))
+	for _, pair := range pairs {
+		parts = append(parts, pair[0]+"="+url.QueryEscape(pair[1]))
+	}
+	return strings.Join(parts, "&")
+}
+
+func miniMaxCodeMatrixRequest(sender httpSender, credential miniMaxCodeCredential, site miniMaxCodeSite, method, endpoint, body, realUserID string, now time.Time) (map[string]any, error) {
+	target := endpoint + "?" + miniMaxCodeMatrixQuery(site, now, realUserID)
+	parsed, err := url.Parse(target)
+	if err != nil {
+		return nil, errors.New("invalid MiniMax Code account endpoint")
+	}
+	bodyForSignature := body
+	yyBody := body
+	if method == http.MethodGet {
+		bodyForSignature = ""
+		yyBody = "{}"
+	}
+	pathWithSearch := parsed.EscapedPath() + "?" + parsed.RawQuery
+	yy := miniMaxCodeMD5(miniMaxCodeEncodeURIComponent(pathWithSearch) + "_" + yyBody + miniMaxCodeMD5(strconv.FormatInt(now.UnixMilli(), 10)) + "ooui")
+	second := strconv.FormatInt(now.Unix(), 10)
+	headers := http.Header{
+		"Accept":        {"application/json"},
+		"Content-Type":  {"application/json"},
+		"User-Agent":    {"MiniMaxCode"},
+		"Authorization": {miniMaxCodeBearer(credential)},
+		"yy":            {yy},
+		"x-timestamp":   {second},
+		"x-signature":   {miniMaxCodeMD5(second + miniMaxCodeMatrixSalt + bodyForSignature)},
+	}
+	var payload []byte
+	if method != http.MethodGet && body != "" {
+		payload = []byte(body)
+	}
+	resp, err := sender.Do(pluginapi.HTTPRequest{Method: method, URL: target, Headers: headers, Body: payload})
+	if err != nil {
+		return nil, pluginabi.NewError("transport_error", "MiniMax Code account request failed", http.StatusServiceUnavailable)
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, pluginabi.NewError("reauth_required", "MiniMax Code sign-in has expired; sign in again", http.StatusUnauthorized)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("MiniMax Code account request failed (HTTP %d)", resp.StatusCode)
+	}
+	if info := parseMiniMaxCodeFailure(resp.Body); miniMaxCodeFailurePresent(info) {
+		classified := miniMaxCodeClassifiedError(credential, resp.StatusCode, resp.Headers, info)
+		var detail *pluginabi.Error
+		if errors.As(classified, &detail) && detail.Code == "reauth_required" {
+			return nil, classified
+		}
+		return nil, errors.New("MiniMax Code account request was refused")
+	}
+	var root map[string]any
+	if json.Unmarshal(resp.Body, &root) != nil || root == nil {
+		return nil, errors.New("MiniMax Code returned an invalid account response")
+	}
+	return root, nil
+}
+
+func miniMaxCodeQuotaResolveMembership(sender httpSender, credential miniMaxCodeCredential, site miniMaxCodeSite) (miniMaxCodeQuotaMembership, error) {
+	base := strings.TrimRight(site.AgentBase, "/")
+	now := time.Now()
+	info, err := miniMaxCodeMatrixRequest(sender, credential, site, http.MethodGet, base+"/v1/api/user/info", "", "", now)
+	if err != nil {
+		return miniMaxCodeQuotaMembership{}, err
+	}
+	realUserID := ""
+	data := miniMaxCodeAsMap(info["data"])
+	for _, user := range []map[string]any{
+		miniMaxCodeAsMap(data["userInfo"]),
+		miniMaxCodeAsMap(data["user_info"]),
+		miniMaxCodeAsMap(info["userInfo"]),
+		miniMaxCodeAsMap(info["user_info"]),
+		data,
+	} {
+		if user == nil {
+			continue
+		}
+		if value := miniMaxCodeFirstScalarString(user, "realUserID", "real_user_id"); value != "" {
+			realUserID = value
+			break
+		}
+	}
+	if realUserID == "" {
+		return miniMaxCodeQuotaMembership{}, errors.New("MiniMax Code account ID is unavailable")
+	}
+	extra, err := miniMaxCodeMatrixRequest(sender, credential, site, http.MethodPost, base+"/matrix/api/v1/user/get_user_extra_info", "{}", realUserID, time.Now())
+	if err != nil {
+		var detail *pluginabi.Error
+		if errors.As(err, &detail) && detail.Code == "reauth_required" {
+			return miniMaxCodeQuotaMembership{}, err
+		}
+		extra = nil
+	}
+	if workspace := miniMaxCodeQuotaPersonalWorkspace(extra); workspace != nil {
+		payload, _ := json.Marshal(map[string]any{"workspace_id": workspace.id})
+		membershipBody, membershipErr := miniMaxCodeMatrixRequest(sender, credential, site, http.MethodPost, base+"/matrix/api/v1/commerce/get_membership_info", string(payload), realUserID, time.Now())
+		if membershipErr != nil {
+			var detail *pluginabi.Error
+			if errors.As(membershipErr, &detail) && detail.Code == "reauth_required" {
+				return miniMaxCodeQuotaMembership{}, membershipErr
+			}
+			return workspace.membership, nil
+		}
+		return miniMaxCodeQuotaMergeMembership(workspace.membership, miniMaxCodeQuotaMembershipFromBody(membershipBody)), nil
+	}
+	fallback, err := miniMaxCodeMatrixRequest(sender, credential, site, http.MethodPost, base+"/matrix/api/v1/commerce/get_membership_info", "{}", realUserID, time.Now())
+	if err != nil {
+		return miniMaxCodeQuotaMembership{}, err
+	}
+	return miniMaxCodeQuotaMembershipFromBody(fallback), nil
+}
+
 func miniMaxCodeQuotaFetch(req pluginapi.QuotaFetchRequest, sender httpSender) (pluginapi.QuotaFetchResponse, error) {
 	credential, err := readMiniMaxCodeCredential(req.StorageJSON)
 	if err != nil || credential.accessToken() == "" {
 		return pluginapi.QuotaFetchResponse{}, pluginabi.NewError("invalid_auth", "invalid MiniMax Code credential", http.StatusUnauthorized)
 	}
 	site := miniMaxCodeSiteForRegion(credential.Region)
-	base, err := miniMaxCodeQuotaBase(site, miniMaxCodeBaseOverride(credential))
+	membership := miniMaxCodeQuotaMembership{GroupID: strings.TrimSpace(credential.GroupID)}
+	if membership.GroupID == "" && strings.TrimSpace(miniMaxCodeBaseOverride(credential)) == "" {
+		resolved, resolveErr := miniMaxCodeQuotaResolveMembership(sender, credential, site)
+		if resolveErr != nil {
+			var detail *pluginabi.Error
+			if errors.As(resolveErr, &detail) && detail.Code == "reauth_required" {
+				return pluginapi.QuotaFetchResponse{}, resolveErr
+			}
+		} else {
+			membership = resolved
+		}
+	}
+	if membership.HasTokenPlan != nil && !*membership.HasTokenPlan {
+		return pluginapi.QuotaFetchResponse{Subscription: miniMaxCodeQuotaSubscription(site), Groups: []pluginapi.QuotaGroup{}}, nil
+	}
+	candidates, err := miniMaxCodeQuotaCandidates(site, miniMaxCodeBaseOverride(credential))
 	if err != nil {
 		return pluginapi.QuotaFetchResponse{}, pluginabi.NewError("invalid_auth", "invalid MiniMax Code credential", http.StatusUnauthorized)
 	}
@@ -51,19 +366,15 @@ func miniMaxCodeQuotaFetch(req pluginapi.QuotaFetchRequest, sender httpSender) (
 		"Authorization": {miniMaxCodeBearer(credential)},
 		"User-Agent":    {"MiniMaxCode"},
 	}
-	if strings.TrimSpace(credential.GroupID) != "" {
-		headers.Set("X-Group-Id", strings.TrimSpace(credential.GroupID))
-	}
-	endpoints := []string{
-		"/backend/account/token_plan/remains_percent",
-		"/v1/api/openplatform/coding_plan/remains",
+	if membership.GroupID != "" {
+		headers.Set("X-Group-Id", membership.GroupID)
 	}
 	var (
 		planOnly *pluginapi.QuotaFetchResponse
 		lastErr  error
 	)
-	for _, endpoint := range endpoints {
-		resp, err := sender.Do(pluginapi.HTTPRequest{Method: http.MethodGet, URL: base + endpoint, Headers: headers})
+	for _, target := range candidates {
+		resp, err := sender.Do(pluginapi.HTTPRequest{Method: http.MethodGet, URL: target, Headers: headers})
 		if err != nil {
 			lastErr = errors.New("MiniMax Code usage request failed")
 			continue

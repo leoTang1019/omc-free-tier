@@ -150,7 +150,7 @@ func miniMaxCodeSiteForEntry(raw string) (miniMaxCodeSite, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case miniMaxCodeProvider, "mcode", "minimax":
 		return miniMaxCodeSites["cn"], true
-	case miniMaxCodeGlobalEntry, "minimax-code-intl":
+	case "minimax-code-global", "minimax-code-intl":
 		return miniMaxCodeSites["global"], true
 	}
 	return miniMaxCodeSite{}, false

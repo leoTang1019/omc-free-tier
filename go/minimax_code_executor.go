@@ -430,7 +430,7 @@ func parseMiniMaxCodeFailure(body []byte) miniMaxCodeFailureInfo {
 	if nested := miniMaxCodeAsMap(root["error"]); nested != nil {
 		info.Code = miniMaxCodeFirstScalarString(nested, "code", "status_code")
 		info.Type = miniMaxCodeFirstString(nested, "type")
-		info.Message = miniMaxCodeFirstString(nested, "message", "msg")
+		info.Message = miniMaxCodeFirstString(nested, "message", "msg", "status_msg")
 	} else if text := miniMaxCodeAsString(root["error"]); text != "" {
 		info.Message = text
 		info.Type = "error"
@@ -450,8 +450,8 @@ func parseMiniMaxCodeFailure(body []byte) miniMaxCodeFailureInfo {
 		}
 	}
 	info.Type = firstNonEmpty(info.Type, miniMaxCodeFirstString(root, "type"))
-	info.Message = firstNonEmpty(info.Message, miniMaxCodeFirstString(root, "message", "msg", "error_description"))
-	info.Code = firstNonEmpty(info.Code, miniMaxCodeFirstScalarString(root, "code", "error_code", "errorCode"))
+	info.Message = firstNonEmpty(info.Message, miniMaxCodeFirstString(root, "message", "msg", "status_msg", "error_description"))
+	info.Code = firstNonEmpty(info.Code, miniMaxCodeFirstScalarString(root, "status_code", "code", "error_code", "errorCode"))
 	info.RequestID = firstNonEmpty(info.RequestID, miniMaxCodeFirstString(root, "request_id", "requestId", "trace_id"))
 	return info
 }
@@ -496,7 +496,7 @@ func miniMaxCodeRetryAfter(headers http.Header, code, message string, quota bool
 		}
 	}
 	lower := strings.ToLower(message)
-	if quota || miniMaxCodeFailureCodeListed(code, "2053", "2056", "2067", "42212") || strings.Contains(lower, "quota") || strings.Contains(lower, "balance") || strings.Contains(lower, "credit") {
+	if quota || miniMaxCodeFailureCodeListed(code, "1008", "1400010161", "2053", "2056", "2067", "42212") || strings.Contains(lower, "quota") || strings.Contains(lower, "balance") || strings.Contains(lower, "credit") {
 		return 60
 	}
 	if miniMaxCodeFailureCodeListed(code, "1000", "1001", "1024", "1033", "1039", "2064", "2066") || strings.Contains(lower, "overload") {
@@ -541,41 +541,37 @@ func miniMaxCodeClassifiedError(credential miniMaxCodeCredential, status int, he
 	effective := status
 	quotaExhausted := false
 	modelDenied := false
-	if miniMaxCodeFailureCodeListed(code, "2053", "2056", "2067", "42212") || strings.Contains(lower, "plan exhausted") || strings.Contains(lower, "usage limit") || strings.Contains(lower, "quota exhausted") {
-		quotaExhausted = true
-	}
-	if (effective == http.StatusUnauthorized || effective == http.StatusForbidden) && (strings.Contains(lower, "invalid access token") || strings.Contains(lower, "not signed in") || strings.Contains(lower, "invalid token")) {
-		effective = http.StatusUnauthorized
-	}
 	if effective == 529 {
 		effective = http.StatusServiceUnavailable
 	}
-	if effective == 0 || (effective >= 200 && effective < 300) {
-		switch {
-		case miniMaxCodeFailureCodeListed(code, "1004", "2049", "1000048") || kind == "authentication_error" || strings.Contains(lower, "invalid access token") || strings.Contains(lower, "not signed in") || strings.Contains(lower, "unauthorized"):
-			effective = http.StatusUnauthorized
-		case code == "1008" || strings.Contains(lower, "insufficient balance") || strings.Contains(lower, "insufficient_balance") || strings.Contains(lower, "余额不足") || strings.Contains(lower, "insufficient credit"):
-			effective = http.StatusPaymentRequired
-		case miniMaxCodeFailureCodeListed(code, "2053", "2056", "2067", "42212") || strings.Contains(lower, "usage limit") || strings.Contains(lower, "plan exhausted") || strings.Contains(lower, "quota exhausted"):
-			effective = http.StatusTooManyRequests
-			quotaExhausted = true
-		case miniMaxCodeFailureCodeListed(code, "1002", "1041", "1045", "2045", "2046", "2047", "2062") || kind == "rate_limit_error" || strings.Contains(lower, "rate limit") || strings.Contains(lower, "too many requests") || strings.Contains(lower, "throttl") || strings.Contains(lower, "slow down"):
-			effective = http.StatusTooManyRequests
-		case miniMaxCodeFailureCodeListed(code, "1000", "1001", "1024", "1033", "1039", "2064", "2066") || kind == "overloaded_error" || strings.Contains(lower, "overload") || status == 529:
-			effective = http.StatusServiceUnavailable
-		case code == "2013" || kind == "invalid_request_error" || strings.Contains(lower, "invalid parameter") || strings.Contains(lower, "invalid_request"):
-			effective = http.StatusBadRequest
-		case miniMaxCodeFailureCodeListed(code, "2022", "2069") || kind == "not_found_error" || strings.Contains(lower, "unknown model") || strings.Contains(lower, "model not found"):
-			effective = http.StatusNotFound
-		case miniMaxCodeFailureCodeListed(code, "2057", "2061", "2068") || (strings.Contains(lower, "model") && (strings.Contains(lower, "not available") || strings.Contains(lower, "not support") || strings.Contains(lower, "does not have access") || strings.Contains(lower, "token plan") || strings.Contains(lower, "not allowed"))):
-			effective = http.StatusForbidden
+	switch {
+	case miniMaxCodeFailureCodeListed(code, "1004", "2049", "1000048") || kind == "authentication_error" || strings.Contains(lower, "invalid access token") || strings.Contains(lower, "not signed in") || strings.Contains(lower, "unauthorized"):
+		effective = http.StatusUnauthorized
+	case effective == http.StatusPaymentRequired || miniMaxCodeFailureCodeListed(code, "1008", "1400010161") || strings.Contains(lower, "insufficient balance") || strings.Contains(lower, "insufficient_balance") || strings.Contains(lower, "余额不足") || strings.Contains(lower, "insufficient credit") || strings.Contains(lower, "credits exhausted"):
+		effective = http.StatusPaymentRequired
+	case miniMaxCodeFailureCodeListed(code, "2053", "2056", "2067", "42212") || strings.Contains(lower, "usage limit") || strings.Contains(lower, "plan exhausted") || strings.Contains(lower, "quota exhausted"):
+		effective = http.StatusTooManyRequests
+		quotaExhausted = true
+	case miniMaxCodeFailureCodeListed(code, "1002", "1041", "1045", "2045", "2046", "2047", "2062") || kind == "rate_limit_error" || strings.Contains(lower, "rate limit") || strings.Contains(lower, "too many requests") || strings.Contains(lower, "throttl") || strings.Contains(lower, "slow down"):
+		effective = http.StatusTooManyRequests
+	case miniMaxCodeFailureCodeListed(code, "1000", "1001", "1024", "1033", "1039", "2064", "2066") || kind == "overloaded_error" || strings.Contains(lower, "overload") || status == 529:
+		effective = http.StatusServiceUnavailable
+	case strings.Contains(lower, "context window exceeds") || strings.Contains(lower, "context length exceeded") || strings.Contains(lower, "exceeds the context window") || strings.Contains(lower, "maximum context length"):
+		effective = http.StatusRequestEntityTooLarge
+	case code == "2013" || kind == "invalid_request_error" || strings.Contains(lower, "invalid parameter") || strings.Contains(lower, "invalid_request"):
+		effective = http.StatusBadRequest
+	case miniMaxCodeFailureCodeListed(code, "2022", "2069") || kind == "not_found_error" || strings.Contains(lower, "unknown model") || strings.Contains(lower, "model not found"):
+		effective = http.StatusNotFound
+	case miniMaxCodeFailureCodeListed(code, "2057", "2061", "2068") || kind == "permission_error" || (strings.Contains(lower, "model") && (strings.Contains(lower, "not available") || strings.Contains(lower, "not support") || strings.Contains(lower, "does not have access") || strings.Contains(lower, "token plan") || strings.Contains(lower, "not allowed"))):
+		effective = http.StatusForbidden
+		if miniMaxCodeFailureCodeListed(code, "2057", "2061", "2068") || strings.Contains(lower, "model") {
 			modelDenied = true
-		case code == "50115" || strings.Contains(lower, "direct_route_not_configured"):
-			effective = http.StatusBadGateway
 		}
-		if effective >= 200 && effective < 300 {
-			effective = http.StatusBadGateway
-		}
+	case code == "50115" || strings.Contains(lower, "direct_route_not_configured"):
+		effective = http.StatusBadGateway
+	}
+	if effective == 0 || (effective >= 200 && effective < 300) {
+		effective = http.StatusBadGateway
 	}
 	if effective >= 300 && effective < 400 {
 		effective = http.StatusBadGateway
@@ -585,12 +581,6 @@ func miniMaxCodeClassifiedError(credential miniMaxCodeCredential, status int, he
 	}
 	if effective == http.StatusNotFound && (miniMaxCodeFailureCodeListed(code, "2022", "2069") || strings.Contains(lower, "model") || kind == "not_found_error") {
 		modelDenied = true
-	}
-	if code == "1008" || strings.Contains(lower, "insufficient balance") || strings.Contains(lower, "insufficient_balance") {
-		effective = http.StatusPaymentRequired
-	}
-	if effective == 0 {
-		effective = http.StatusBadGateway
 	}
 	switch {
 	case effective == http.StatusUnauthorized:

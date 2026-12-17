@@ -16,7 +16,11 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-const miniMaxCodeModelsTTL = time.Minute
+const (
+	miniMaxCodeModelsTTL    = time.Minute
+	miniMaxCodeModelsMinTTL = time.Second
+	miniMaxCodeModelsMaxTTL = time.Hour
+)
 
 type miniMaxCodeModel struct {
 	Key           string
@@ -32,51 +36,31 @@ type miniMaxCodeModel struct {
 }
 
 var miniMaxCodeEfforts = []string{"low", "medium", "high", "xhigh", "max"}
-var miniMaxCodeM3Efforts = []string{"none", "low", "medium", "high", "xhigh", "max"}
 
 // miniMaxCodeFallbackCatalogue is used until the account's own live model
 // config is available. Model limits and effort ladders follow MiniMax Code's
 // published model config.
 var miniMaxCodeFallbackCatalogue = []miniMaxCodeModel{
 	{
-		Key: "MiniMax-M4", Name: "MiniMax M4",
+		Key: "MiniMax-M4", Name: "M4",
 		Description: "MiniMax M4; latest coding and agentic model.",
-		Context:     1_000_000, Output: 262_144,
+		Context:     400_000, Output: 128_000,
 		Inputs: []string{"text", "image", "video"}, Reasoning: true,
 		Efforts: append([]string(nil), miniMaxCodeEfforts...), ZeroAllowed: false,
 	},
 	{
-		Key: "MiniMax-M3.1-Flash", Name: "MiniMax M3.1 Flash",
+		Key: "MiniMax-M3.1-Flash", Name: "M3.1-Flash",
 		Description: "MiniMax M3.1 Flash; thinking is always on.",
-		Context:     1_000_000, Output: 524_288,
+		Context:     512_000, Output: 128_000,
 		Inputs: []string{"text", "image", "video"}, Reasoning: true,
 		Efforts: append([]string(nil), miniMaxCodeEfforts...), ZeroAllowed: false,
 	},
 	{
-		Key: "MiniMax-M3", Name: "MiniMax M3",
+		Key: "MiniMax-M3", Name: "M3",
 		Description: "MiniMax M3; adaptive thinking that can be disabled.",
-		Context:     1_000_000, Output: 524_288,
+		Context:     512_000, Output: 128_000,
 		Inputs: []string{"text", "image", "video"}, Reasoning: true,
-		Efforts: append([]string(nil), miniMaxCodeM3Efforts...), ZeroAllowed: true,
-	},
-	{
-		Key: "MiniMax-M3.1-Flash-Preview", Name: "MiniMax M3.1 Flash Preview",
-		Description: "MiniMax M3.1 Flash preview snapshot.",
-		Context:     1_000_000, Output: 524_288,
-		Inputs: []string{"text", "image", "video"}, Reasoning: true,
-		Efforts: append([]string(nil), miniMaxCodeEfforts...), ZeroAllowed: false,
-	},
-	{
-		Key: "MiniMax-M2.7", Name: "MiniMax M2.7",
-		Description: "MiniMax M2.7 coding and reasoning model.",
-		Context:     200_000, Output: 128_000,
-		Inputs: []string{"text"}, Reasoning: true, ZeroAllowed: false,
-	},
-	{
-		Key: "MiniMax-M2.7-highspeed", Name: "MiniMax M2.7 Highspeed",
-		Description: "Fast MiniMax M2.7 variant.",
-		Context:     200_000, Output: 128_000,
-		Inputs: []string{"text"}, Reasoning: true, ZeroAllowed: false,
+		ZeroAllowed: true,
 	},
 }
 
@@ -388,6 +372,27 @@ func parseMiniMaxCodeModelsBody(body []byte) ([]miniMaxCodeModel, error) {
 	return nil, errors.New("MiniMax Code returned an invalid model list")
 }
 
+func parseMiniMaxCodeModelsSnapshot(body []byte) ([]miniMaxCodeModel, time.Duration, error) {
+	models, err := parseMiniMaxCodeModelsBody(body)
+	if err != nil {
+		return nil, 0, err
+	}
+	ttl := miniMaxCodeModelsTTL
+	var meta struct {
+		TTLSeconds float64 `json:"ttlSeconds"`
+	}
+	if json.Unmarshal(body, &meta) == nil && meta.TTLSeconds > 0 {
+		ttl = time.Duration(meta.TTLSeconds * float64(time.Second))
+		if ttl < miniMaxCodeModelsMinTTL {
+			ttl = miniMaxCodeModelsMinTTL
+		}
+		if ttl > miniMaxCodeModelsMaxTTL {
+			ttl = miniMaxCodeModelsMaxTTL
+		}
+	}
+	return models, ttl, nil
+}
+
 func miniMaxCodeFilterModels(models []miniMaxCodeModel, c miniMaxCodeCredential) []miniMaxCodeModel {
 	out := make([]miniMaxCodeModel, 0, len(models))
 	for _, model := range models {
@@ -459,6 +464,7 @@ func miniMaxCodeStaticModels() pluginapi.ModelResponse {
 type miniMaxCodeModelCacheEntry struct {
 	models  []miniMaxCodeModel
 	fetched time.Time
+	ttl     time.Duration
 }
 
 var miniMaxCodeModelsMu sync.Mutex
@@ -476,14 +482,38 @@ func invalidateMiniMaxCodeModels(c miniMaxCodeCredential) {
 	miniMaxCodeModelsMu.Unlock()
 }
 
+func cachedMiniMaxCodeModels(c miniMaxCodeCredential) ([]miniMaxCodeModel, bool) {
+	key := miniMaxCodeModelCacheKey(c)
+	miniMaxCodeModelsMu.Lock()
+	entry, ok := miniMaxCodeModelsCache[key]
+	miniMaxCodeModelsMu.Unlock()
+	if !ok {
+		return nil, false
+	}
+	ttl := entry.ttl
+	if ttl <= 0 {
+		ttl = miniMaxCodeModelsTTL
+	}
+	if time.Since(entry.fetched) >= ttl {
+		return nil, false
+	}
+	return append([]miniMaxCodeModel(nil), entry.models...), true
+}
+
 func fetchMiniMaxCodeModels(sender httpSender, c miniMaxCodeCredential, force bool) ([]miniMaxCodeModel, bool, error) {
 	key := miniMaxCodeModelCacheKey(c)
 	if !force {
 		miniMaxCodeModelsMu.Lock()
 		entry, ok := miniMaxCodeModelsCache[key]
 		miniMaxCodeModelsMu.Unlock()
-		if ok && time.Since(entry.fetched) < miniMaxCodeModelsTTL {
-			return append([]miniMaxCodeModel(nil), entry.models...), true, nil
+		if ok {
+			ttl := entry.ttl
+			if ttl <= 0 {
+				ttl = miniMaxCodeModelsTTL
+			}
+			if time.Since(entry.fetched) < ttl {
+				return append([]miniMaxCodeModel(nil), entry.models...), true, nil
+			}
 		}
 	}
 	site := miniMaxCodeSiteForRegion(c.Region)
@@ -510,12 +540,16 @@ func fetchMiniMaxCodeModels(sender httpSender, c miniMaxCodeCredential, force bo
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, false, pluginabi.NewError("model_error", fmt.Sprintf("MiniMax Code model list failed (HTTP %d)", resp.StatusCode), http.StatusBadGateway)
 	}
-	models, err := parseMiniMaxCodeModelsBody(resp.Body)
+	models, ttl, err := parseMiniMaxCodeModelsSnapshot(resp.Body)
 	if err != nil {
 		return nil, false, pluginabi.NewError("model_error", "MiniMax Code returned an invalid model list", http.StatusBadGateway)
 	}
 	miniMaxCodeModelsMu.Lock()
-	miniMaxCodeModelsCache[key] = miniMaxCodeModelCacheEntry{models: append([]miniMaxCodeModel(nil), models...), fetched: time.Now()}
+	miniMaxCodeModelsCache[key] = miniMaxCodeModelCacheEntry{
+		models:  append([]miniMaxCodeModel(nil), models...),
+		fetched: time.Now(),
+		ttl:     ttl,
+	}
 	miniMaxCodeModelsMu.Unlock()
 	return models, false, nil
 }
@@ -570,13 +604,31 @@ func resolveMiniMaxCodeModel(sender httpSender, c miniMaxCodeCredential, request
 	if want == "" || providerDisabled(miniMaxCodeProvider) || miniMaxCodeModelExcluded(want) || modelConfigDisabled(miniMaxCodeProvider, want) {
 		return miniMaxCodeModel{}, miniMaxCodeUnknownModel(want, nil)
 	}
+	if models, ok := cachedMiniMaxCodeModels(c); ok {
+		if model, ok := matchMiniMaxCodeModel(models, want); ok {
+			if miniMaxCodeModelExcluded(model.Key) || modelConfigDisabled(miniMaxCodeProvider, model.Key) {
+				return miniMaxCodeModel{}, miniMaxCodeUnknownModel(want, nil)
+			}
+			return model, nil
+		}
+		if refreshed, _, err := fetchMiniMaxCodeModels(sender, c, true); err == nil {
+			if model, ok := matchMiniMaxCodeModel(refreshed, want); ok {
+				if miniMaxCodeModelExcluded(model.Key) || modelConfigDisabled(miniMaxCodeProvider, model.Key) {
+					return miniMaxCodeModel{}, miniMaxCodeUnknownModel(want, nil)
+				}
+				return model, nil
+			}
+			models = refreshed
+		}
+		return miniMaxCodeModel{}, miniMaxCodeUnknownModel(want, miniMaxCodeFilterModels(models, c))
+	}
 	if model, ok := knownMiniMaxCodeModel(want); ok {
 		if miniMaxCodeModelExcluded(model.Key) || modelConfigDisabled(miniMaxCodeProvider, model.Key) {
 			return miniMaxCodeModel{}, miniMaxCodeUnknownModel(want, nil)
 		}
 		return model, nil
 	}
-	models, cached, err := fetchMiniMaxCodeModels(sender, c, false)
+	models, _, err := fetchMiniMaxCodeModels(sender, c, false)
 	if err != nil {
 		var detail *pluginabi.Error
 		if errors.As(err, &detail) && detail.Code == "reauth_required" {
@@ -589,17 +641,6 @@ func resolveMiniMaxCodeModel(sender httpSender, c miniMaxCodeCredential, request
 			return miniMaxCodeModel{}, miniMaxCodeUnknownModel(want, nil)
 		}
 		return model, nil
-	}
-	if cached {
-		models, _, err = fetchMiniMaxCodeModels(sender, c, true)
-		if err == nil {
-			if model, ok := matchMiniMaxCodeModel(models, want); ok {
-				if miniMaxCodeModelExcluded(model.Key) || modelConfigDisabled(miniMaxCodeProvider, model.Key) {
-					return miniMaxCodeModel{}, miniMaxCodeUnknownModel(want, nil)
-				}
-				return model, nil
-			}
-		}
 	}
 	return miniMaxCodeModel{}, miniMaxCodeUnknownModel(want, miniMaxCodeFilterModels(models, c))
 }

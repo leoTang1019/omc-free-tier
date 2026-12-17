@@ -385,7 +385,7 @@ Signing in again replaces that one file. There is no personal free-tier account.
 ## MiniMax Code OAuth accounts
 
 MiniMax Code signs in with the public `mcode-public` OAuth client using the device
-code + PKCE S256 flow. `minimax-code` signs in to China
+code + PKCE S256 flow. `minimax-code` opens China's unified mobile-number login
 (`https://account.minimax.cn`) and `minimax-code-global` signs in to the
 international site (`https://account.minimax.io`). The plugin's account hosts are
 `agent.minimax.cn` / `agent.minimax.io` for inference and model discovery, and
@@ -415,11 +415,12 @@ international site (`https://account.minimax.io`). The plugin's account hosts ar
    (system/developer messages, images, tool definitions/results, stop sequences,
    reasoning effort) and both JSON and SSE responses are converted back to OpenAI
    chat chunks/completions, including `reasoning_content`, tool calls and usage.
-6. M Plan quota reads
-   `/backend/account/token_plan/remains_percent` followed by
-   `/v1/api/openplatform/coding_plan/remains` on the region's platform host; a
-   response with no readable windows still reports the plan name without inventing
-   balances. Token counting and quota reset are not supported (`501`).
+6. M Plan quota resolves the personal workspace and group through the account
+   gateway, then reads
+   `/v1/api/openplatform/coding_plan/remains` followed (for China) by
+   `/backend/account/token_plan/remains_percent` on the region's platform host;
+   a response with no readable windows still reports the plan name without
+   inventing balances. Token counting and quota reset are not supported (`501`).
 
 Configuration lives under `minimax_code`: `max_concurrency` (default 2), `region`
 (fallback `cn` or `global` when a login names no entry), optional `base_url`

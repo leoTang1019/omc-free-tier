@@ -17,12 +17,17 @@ import (
 )
 
 func miniMaxCodeTestCredential(region string) []byte {
+	return miniMaxCodeTestQuotaCredential(region, "")
+}
+
+func miniMaxCodeTestQuotaCredential(region, groupID string) []byte {
 	raw, _ := json.Marshal(miniMaxCodeCredential{
 		Type:    miniMaxCodeProvider,
 		Access:  "mmoat-test-access",
 		Refresh: "mmort-test-refresh",
 		Expires: time.Now().Add(time.Hour).UnixMilli(),
 		Region:  region,
+		GroupID: groupID,
 	})
 	return raw
 }
@@ -115,8 +120,15 @@ func TestMiniMaxCodeOAuthDeviceFlowCN(t *testing.T) {
 		t.Fatalf("start = %+v", start)
 	}
 	page, err := url.Parse(start.URL)
-	if err != nil || page.Host != "account.minimax.cn" || page.Query().Get("user_code") != "ABCD-EFGH" {
+	if err != nil || page.Host != "account.minimax.cn" {
 		t.Fatalf("login page = %q err=%v", start.URL, err)
+	}
+	if page.Path != "/unified-login" {
+		t.Fatalf("china login path = %s", page.Path)
+	}
+	redirect, err := url.Parse(page.Query().Get("login_redirect"))
+	if err != nil || redirect.Path != "/oauth-authorize" || redirect.Query().Get("client_id") != miniMaxCodeClientID || redirect.Query().Get("user_code") != "ABCD-EFGH" {
+		t.Fatalf("china login redirect = %q err=%v", redirect, err)
 	}
 	if start.Metadata["region"] != "cn" || start.Metadata["oauth_provider"] != miniMaxCodeProvider {
 		t.Fatalf("start metadata = %#v", start.Metadata)
@@ -190,6 +202,10 @@ func TestMiniMaxCodeOAuthGlobalAndTerminalStatuses(t *testing.T) {
 	}
 	if !strings.HasPrefix(start.URL, "https://account.minimax.io/") {
 		t.Fatalf("global URL = %s", start.URL)
+	}
+	parsedGlobal, err := url.Parse(start.URL)
+	if err != nil || parsedGlobal.Path != "/device" {
+		t.Fatalf("global login path = %s err=%v", parsedGlobal.Path, err)
 	}
 	poll, err := miniMaxCodePollLogin(pluginapi.AuthLoginPollRequest{Provider: miniMaxCodeGlobalEntry, State: start.State}, sender)
 	if err != nil || poll.Status != pluginapi.AuthLoginStatusSuccess {
@@ -703,7 +719,8 @@ func TestMiniMaxCodeQuotaNormalizationAndFetch(t *testing.T) {
 	if err != nil || len(fetched.Groups) != 1 {
 		t.Fatalf("fetched = %+v err=%v", fetched, err)
 	}
-	if len(targets) != 2 || targets[0] != "https://www.minimaxi.com/backend/account/token_plan/remains_percent" || targets[1] != "https://www.minimaxi.com/v1/api/openplatform/coding_plan/remains" {
+	userInfoTarget := strings.Split(targets[0], "?")[0]
+	if len(targets) != 2 || userInfoTarget != "https://agent.minimax.cn/v1/api/user/info" || targets[1] != "https://www.minimaxi.com/v1/api/openplatform/coding_plan/remains?business=Agent&device_platform=desktop" {
 		t.Fatalf("quota targets = %v", targets)
 	}
 
@@ -715,8 +732,205 @@ func TestMiniMaxCodeQuotaNormalizationAndFetch(t *testing.T) {
 	if _, err := miniMaxCodeQuotaFetch(pluginapi.QuotaFetchRequest{StorageJSON: miniMaxCodeTestCredential("global")}, globalSender); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(globalTarget, "https://platform.minimax.io/backend/account/token_plan/remains_percent") {
+	if globalTarget != "https://platform.minimax.io/v1/api/openplatform/coding_plan/remains?business=Agent&device_platform=desktop" {
 		t.Fatalf("global quota target = %s", globalTarget)
+	}
+}
+
+func TestMiniMaxCodeCredentialRegionAndGroupPreservation(t *testing.T) {
+	resetPluginState()
+	t.Cleanup(func() { _ = configure(nil) })
+	cases := []struct {
+		provider string
+		region   string
+	}{
+		{provider: miniMaxCodeProvider, region: "cn"},
+		{provider: miniMaxCodeGlobalEntry, region: "global"},
+		{provider: "minimax-code-intl", region: "global"},
+		{provider: "mcode", region: "cn"},
+		{provider: "minimax", region: "cn"},
+	}
+	for _, tc := range cases {
+		raw, _ := json.Marshal(map[string]any{
+			"type":          tc.provider,
+			"access_token":  "mmoat-import-access",
+			"refresh_token": "mmort-import-refresh",
+			"expires_at":    time.Now().Add(time.Hour).UnixMilli(),
+			"group_id":      "mm-group",
+			"note":          "operator note",
+			"priority":      float64(7),
+			"proxy_url":     "https://proxy.example.test",
+		})
+		parsed, err := parseMiniMaxCodeCredential(raw, "")
+		if err != nil {
+			t.Fatalf("%s: parse = %v", tc.provider, err)
+		}
+		if parsed.Region != tc.region || parsed.OAuthProvider != miniMaxCodeSiteForRegion(tc.region).Entry {
+			t.Fatalf("%s: region=%q provider=%q raw=%s", tc.provider, parsed.Region, parsed.OAuthProvider, raw)
+		}
+		if parsed.GroupID != "mm-group" {
+			t.Fatalf("%s: group ID = %q", tc.provider, parsed.GroupID)
+		}
+	}
+}
+
+func TestMiniMaxCodeQuotaResolvesPersonalWorkspaceMembership(t *testing.T) {
+	resetPluginState()
+	t.Cleanup(func() { _ = configure(nil) })
+	usage := `{"model_remains":[{"model_name":"general","current_interval_status":2,"current_weekly_status":2,"current_interval_total_count":100,"current_weekly_total_count":100}]}`
+	var (
+		usageGroupID  string
+		membershipIDs []string
+	)
+	sender := &fakeSender{reply: func(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
+		switch {
+		case strings.HasPrefix(req.URL, "https://agent.minimax.cn/v1/api/user/info"):
+			if req.Method != http.MethodGet || len(req.Headers["yy"]) == 0 || len(req.Headers["x-signature"]) == 0 {
+				t.Fatalf("user request = %s %v", req.Method, req.Headers)
+			}
+			return jsonReply(200, `{"data":{"userInfo":{"realUserID":"user-42"}}}`), nil
+		case strings.HasPrefix(req.URL, "https://agent.minimax.cn/matrix/api/v1/user/get_user_extra_info"):
+			if req.Method != http.MethodPost || string(req.Body) != "{}" {
+				t.Fatalf("extra request = %s %s", req.Method, req.Body)
+			}
+			return jsonReply(200, `{"data":{"workspaces":[{"workspace_type":0,"workspace_id":"workspace-7","op_group_id":"personal-group","has_token_plan":true}]}}`), nil
+		case strings.HasPrefix(req.URL, "https://agent.minimax.cn/matrix/api/v1/commerce/get_membership_info"):
+			var body struct {
+				WorkspaceID any `json:"workspace_id"`
+			}
+			if err := json.Unmarshal(req.Body, &body); err != nil {
+				t.Fatal(err)
+			}
+			membershipIDs = append(membershipIDs, body.WorkspaceID.(string))
+			return jsonReply(200, `{"data":{"op_group_id":"membership-group"}}`), nil
+		case strings.HasPrefix(req.URL, "https://www.minimaxi.com/v1/api/openplatform/coding_plan/remains"):
+			usageGroupID = req.Headers.Get("X-Group-Id")
+			return jsonReply(200, usage), nil
+		default:
+			t.Fatalf("unexpected quota request %s %s", req.Method, req.URL)
+		}
+		return pluginapi.HTTPResponse{}, nil
+	}}
+	quota, err := miniMaxCodeQuotaFetch(pluginapi.QuotaFetchRequest{StorageJSON: miniMaxCodeTestCredential("cn")}, sender)
+	if err != nil || len(quota.Groups) != 1 {
+		t.Fatalf("quota = %+v err=%v", quota, err)
+	}
+	if len(membershipIDs) != 1 || membershipIDs[0] != "workspace-7" || usageGroupID != "personal-group" {
+		t.Fatalf("membership calls=%q usage group=%q", membershipIDs, usageGroupID)
+	}
+}
+
+func TestMiniMaxCodeQuotaShortCircuitsWhenTokenPlanMissing(t *testing.T) {
+	resetPluginState()
+	t.Cleanup(func() { _ = configure(nil) })
+	sender := &fakeSender{reply: func(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
+		switch {
+		case strings.HasPrefix(req.URL, "https://agent.minimax.io/v1/api/user/info"):
+			return jsonReply(200, `{"data":{"user_info":{"real_user_id":"user-99"}}}`), nil
+		case strings.HasPrefix(req.URL, "https://agent.minimax.io/matrix/api/v1/user/get_user_extra_info"):
+			return jsonReply(200, `{"data":{"workspaces":[{"workspace_type":0,"workspace_id":"workspace-99","has_token_plan":false}]}}`), nil
+		case strings.HasPrefix(req.URL, "https://agent.minimax.io/matrix/api/v1/commerce/get_membership_info"):
+			return jsonReply(200, `{}`), nil
+		default:
+			t.Fatalf("unexpected request after no token plan: %s %s", req.Method, req.URL)
+		}
+		return pluginapi.HTTPResponse{}, nil
+	}}
+	quota, err := miniMaxCodeQuotaFetch(pluginapi.QuotaFetchRequest{StorageJSON: miniMaxCodeTestCredential("global")}, sender)
+	if err != nil || quota.Subscription == nil || len(quota.Groups) != 0 {
+		t.Fatalf("quota = %+v err=%v", quota, err)
+	}
+	if sender.count() != 3 {
+		t.Fatalf("request count = %d, want 3", sender.count())
+	}
+}
+
+func TestMiniMaxCodeQuotaContinuesWhenMembershipDiscoveryFails(t *testing.T) {
+	resetPluginState()
+	t.Cleanup(func() { _ = configure(nil) })
+	var sawGroupID bool
+	sender := &fakeSender{reply: func(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
+		if strings.HasPrefix(req.URL, "https://www.minimaxi.com/v1/api/openplatform/coding_plan/remains") {
+			sawGroupID = req.Headers.Get("X-Group-Id") != ""
+			return jsonReply(200, `{"base_resp":{"status_code":0}}`), nil
+		}
+		return jsonReply(500, `{}`), nil
+	}}
+	quota, err := miniMaxCodeQuotaFetch(pluginapi.QuotaFetchRequest{StorageJSON: miniMaxCodeTestCredential("cn")}, sender)
+	if err != nil || quota.Subscription == nil || len(quota.Groups) != 0 {
+		t.Fatalf("quota = %+v err=%v", quota, err)
+	}
+	if sawGroupID || sender.count() != 3 {
+		t.Fatalf("saw group=%v calls=%d", sawGroupID, sender.count())
+	}
+}
+
+func TestMiniMaxCodeQuotaCandidatesPreferDocumentedPlatformHosts(t *testing.T) {
+	cn, err := miniMaxCodeQuotaCandidates(miniMaxCodeSiteForRegion("cn"), "")
+	if err != nil || len(cn) != 2 ||
+		cn[0] != "https://www.minimaxi.com/v1/api/openplatform/coding_plan/remains?business=Agent&device_platform=desktop" ||
+		cn[1] != "https://www.minimax.cn/backend/account/token_plan/remains_percent" {
+		t.Fatalf("cn candidates = %v err=%v", cn, err)
+	}
+	global, err := miniMaxCodeQuotaCandidates(miniMaxCodeSiteForRegion("global"), "")
+	if err != nil || len(global) != 1 ||
+		global[0] != "https://platform.minimax.io/v1/api/openplatform/coding_plan/remains?business=Agent&device_platform=desktop" {
+		t.Fatalf("global candidates = %v err=%v", global, err)
+	}
+	override, err := miniMaxCodeQuotaCandidates(miniMaxCodeSiteForRegion("cn"), "https://proxy.example.test/minimax")
+	if err != nil || len(override) != 1 || override[0] != "https://proxy.example.test/minimax/v1/api/openplatform/coding_plan/remains?business=Agent&device_platform=desktop" {
+		t.Fatalf("override candidates = %v err=%v", override, err)
+	}
+}
+
+func TestMiniMaxCodeStreamInitialToolInputIsEmitted(t *testing.T) {
+	resetPluginState()
+	converter := newMiniMaxCodeStreamConverter("MiniMax-M4", miniMaxCodeCredential{})
+	chunks, err := converter.processBlock(0, map[string]any{
+		"type":  "tool_use",
+		"id":    "tool-1",
+		"name":  "lookup",
+		"input": map[string]any{"query": "hello"},
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var arguments strings.Builder
+	for _, raw := range chunks {
+		var decoded struct {
+			Choices []struct {
+				Delta struct {
+					ToolCalls []struct {
+						Function struct {
+							Arguments string `json:"arguments"`
+						} `json:"function"`
+					} `json:"tool_calls"`
+				} `json:"delta"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		for _, choice := range decoded.Choices {
+			for _, call := range choice.Delta.ToolCalls {
+				arguments.WriteString(call.Function.Arguments)
+			}
+		}
+	}
+	if arguments.String() != `{"query":"hello"}` {
+		t.Fatalf("streamed tool arguments = %q", arguments.String())
+	}
+}
+
+func TestMiniMaxCodeModelSnapshotTTLIsClamped(t *testing.T) {
+	body := `{"ttlSeconds":` + jsonInt(36000) + `,"models":{"MiniMax-M4":{"name":"M4"}}}`
+	_, ttl, err := parseMiniMaxCodeModelsSnapshot([]byte(body))
+	if err != nil || ttl != miniMaxCodeModelsMaxTTL {
+		t.Fatalf("maximum ttl=%v err=%v", ttl, err)
+	}
+	_, ttl, err = parseMiniMaxCodeModelsSnapshot([]byte(`{"ttlSeconds":0.2,"models":{"MiniMax-M4":{"name":"M4"}}}`))
+	if err != nil || ttl != miniMaxCodeModelsMinTTL {
+		t.Fatalf("minimum ttl=%v err=%v", ttl, err)
 	}
 }
 

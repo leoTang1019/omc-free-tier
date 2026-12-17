@@ -99,7 +99,8 @@ same credential shape (`"type": "workbuddy"`) and record the issuing build in
 
 MiniMax Code uses an OAuth 2.0 device-code flow with PKCE (`mcode-public`,
 scope `agent.default`, audience `agent-backend`). Two cards cover the two account
-regions: `minimax-code` for China (`account.minimax.cn`) and
+regions: `minimax-code` for China (`account.minimax.cn`, unified mobile-number
+login) and
 `minimax-code-global` for international accounts (`account.minimax.io`). Both
 persist `"type": "minimax-code"` with `region` (`cn` or `global`) and
 `oauth_provider`.
@@ -108,9 +109,9 @@ persist `"type": "minimax-code"` with `region` (`cn` or `global`) and
   one exchange, and the process keeps a short spent-token replay cache so a stale
   host snapshot cannot spend an already rotated refresh token again.
 - Model discovery reads the account's `GET /mavis/api/v1/models` snapshot from
-  the region's `agent.minimax.*` gateway, filters media-only models, and falls back
-  to a shipped chat catalogue (MiniMax M4, M3.1 Flash, M3, M2.7) when discovery is
-  unavailable.
+  the region's `agent.minimax.*` gateway, honors the snapshot TTL, filters
+  media-only models, and falls back to a shipped chat catalogue (MiniMax M4,
+  M3.1 Flash, M3) when discovery is unavailable.
 - Chat runs on the Anthropic Messages gateway at
   `POST /mavis/api/v1/llm/v1/messages` with MiniMax Code's managed headers
   (`Authorization: Bearer …`, `x-api-key: sk-xxx`, `X-Mavis-*`,
@@ -118,9 +119,10 @@ persist `"type": "minimax-code"` with `region` (`cn` or `global`) and
   responses both ways, including streaming SSE, images, tool calls, reasoning
   content and usage.
 - Configuration lives under `minimax_code`: `max_concurrency` (default 2),
-  `region`, optional `base_url`, and `exclude_models`. M Plan quota is read from
-  the region's platform host when available; pay-as-you-go balances remain
-  console-managed. Token counting and quota reset are not supported.
+  `region`, optional `base_url`, and `exclude_models`. M Plan quota first
+  resolves the personal workspace and group, then reads the region's platform
+  host when available; pay-as-you-go balances remain console-managed. Token
+  counting and quota reset are not supported.
 
 ## SenseNova free public beta
 
