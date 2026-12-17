@@ -266,28 +266,34 @@ The plugin registers an authenticated **OMC Free Tier 控制台** page in CPA's 
 pages sidebar (`/v0/resource/plugins/omc-free-tier/automation`). The page is a
 secret-free client over CPA's management APIs and provides:
 
-- **Overview** — provider enable/disable switches, account and model counts, and a
-  WorkBuddy automation summary.
-- **Accounts** — list, enable/disable, refresh and delete credentials for every
-  provider in the bundle, plus OAuth sign-in for WorkBuddy, WorkBuddy AI and
-  OpenCode Zen Free, MiniMax Code China/Global and Google AI Studio, and an
-  API-key form for multiple SenseNova keys.
+- **Overview** — enabled-provider, valid-credential, available-model and automation
+  summaries, provider cards with enable/disable switches and drill-down actions,
+  and an attention list derived only from existing credential and run status.
+- **Providers** — one provider workspace with Credentials and Configuration panes.
+  Credentials covers OAuth sign-in for WorkBuddy, WorkBuddy AI, OpenCode Zen Free,
+  MiniMax Code China/Global and Google AI Studio, API-key/token forms for multiple
+  SenseNova and ModelScope credentials, and enable/disable, refresh and delete
+  actions. Configuration keeps provider-specific fields together and places the
+  shared provider model-prefix switch once.
 - **Models** — inspect the known model catalogue for every provider and enable or
-  disable individual models, or all models of a provider. Changes save to
-  `disabled_models` / `exclude_models` and are applied through CPA's hot reload.
-- **Settings** — edit WorkBuddy concurrency and client versions, SenseNova
-  concurrency and base URL, OpenCode Zen concurrency and version, MiniMax Code
-  concurrency, region and gateway override, Google AI Studio data directory,
-  proxy, worker concurrency and `-build` switch, and the
-  provider model prefix shown in Codex and other clients.
-- **WorkBuddy automation** — the existing scheduler, manual run controls, account
-  status and run ledger.
+  disable individual models or all models of a provider, with search, provider
+  filters and an “only disabled” filter. Changes save to
+  `disabled_models` / `exclude_models` through a sticky save bar and are applied
+  through CPA's hot reload.
+- **Automation** — status summary plus Schedule, Managed accounts and Run history
+  subpages, retaining manual run controls, expandable account details, result
+  filtering and the run ledger.
 
-WorkBuddy, WorkBuddy AI, MiniMax Code, SenseNova and Google AI Studio support any
-number of accounts or keys. OpenCode Zen Free has one shared keyless credential;
-adding it again replaces that credential. Provider and model switches keep
-credentials and configuration intact and only stop the plugin from publishing or
-executing the selected provider/model.
+The console supports automatic, light and dark themes, remembers unsaved drafts
+across view changes, uses explicit confirmation dialogs for destructive actions,
+and stores the current view in client-side hash routes such as
+`#/providers/sensenova/credentials` and `#/automation/accounts`.
+
+WorkBuddy, WorkBuddy AI, MiniMax Code, SenseNova, ModelScope and Google AI Studio
+support any number of accounts or keys. OpenCode Zen Free has one shared keyless
+credential; adding it again replaces that credential. Provider and model switches
+keep credentials and configuration intact and only stop the plugin from publishing
+or executing the selected provider/model.
 
 > Upgrading from `omc-workbuddy-oauth`? The plugin/store identifier and config key
 > changed to `omc-free-tier`. Existing `"type": "workbuddy"` auth files remain

@@ -14,6 +14,7 @@
   var CFG_PATH = "/v8/management/config/plugins/configs/omc-free-tier";
   var AUTOMATION_CFG_PATH = CFG_PATH + "/automation";
   var MANUAL_KEY_STORE = "omc-free-tier-automation-key";
+  var THEME_STORE = "omc-console-theme";
   var PANEL_STORE_KEY = "cli-proxy-auth";
   var OBF_SEED = "cli-proxy-api-webui::secure-storage";
   var KEY_RE = /^[\x21-\x7E]+$/;
@@ -91,7 +92,9 @@
     }
   };
   var PROVIDER_ORDER = ["workbuddy", "workbuddy-ai", "sensenova", "modelscope", "opencode-zen-free", "minimax-code", "aistudio2api"];
-  var TAB_NAMES = { overview: 1, accounts: 1, models: 1, settings: 1, automation: 1 };
+  var VIEW_NAMES = { overview: 1, providers: 1, models: 1, automation: 1 };
+  var PROVIDER_TABS = { credentials: 1, config: 1 };
+  var AUTOMATION_TABS = { schedule: 1, accounts: 1, runs: 1 };
 
   var JOB_META = {
     checkin: { index: "01", name: "每日签到", short: "签到" },
@@ -101,7 +104,12 @@
 
   var state = {
     key: "",
-    activeTab: "overview",
+    activeView: "overview",
+    selectedProvider: "workbuddy",
+    providerTab: "credentials",
+    automationTab: "schedule",
+    theme: "system",
+    signedOut: false,
     cfg: null,
     autoCfg: null,
     data: null,
@@ -116,6 +124,8 @@
     accountFilter: "all",
     modelFilter: "all",
     modelSearch: "",
+    modelOnlyDisabled: false,
+    runResultFilter: "all",
     busy: false,
     running: false,
     saving: false,
@@ -253,6 +263,7 @@
   }
 
   function activeKey() {
+    if (state.signedOut) return "";
     return state.key || sessionKey() || panelAuthKey();
   }
 
@@ -310,6 +321,15 @@
   // ---- UI helpers ----------------------------------------------------------
 
   function showBanner(kind, text, duration) {
+    if (kind === "ok" && duration !== 0) {
+      var old = $("banner");
+      if (old) {
+        if (state.bannerTimer) { clearTimeout(state.bannerTimer); state.bannerTimer = null; }
+        old.hidden = true;
+      }
+      showToast("ok", text);
+      return;
+    }
     var node = $("banner");
     if (!node) return;
     if (state.bannerTimer) { clearTimeout(state.bannerTimer); state.bannerTimer = null; }
@@ -321,6 +341,50 @@
     if (ms > 0) {
       state.bannerTimer = setTimeout(function () { node.hidden = true; }, ms);
     }
+  }
+
+  function showToast(kind, text) {
+    var region = $("toastRegion");
+    if (!region) return;
+    var node = el("div", { class: "toast " + (kind || "ok"), role: "status" }, text);
+    region.appendChild(node);
+    setTimeout(function () {
+      node.classList.add("leaving");
+      setTimeout(function () {
+        if (node.parentNode) node.parentNode.removeChild(node);
+      }, 180);
+    }, 4200);
+  }
+
+  function confirmAction(title, message, confirmLabel) {
+    var dialog = $("confirmDialog");
+    if (!dialog || !dialog.showModal) return Promise.resolve(window.confirm(message));
+    return new Promise(function (resolve) {
+      var finished = false;
+      function cleanup() {
+        dialog.removeEventListener("cancel", onCancel);
+        $("confirmCancel").removeEventListener("click", onDismiss);
+        $("confirmAccept").removeEventListener("click", onAccept);
+      }
+      function done(value) {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        if (dialog.open) dialog.close();
+        resolve(value);
+      }
+      function onCancel(event) { event.preventDefault(); done(false); }
+      function onDismiss() { done(false); }
+      function onAccept() { done(true); }
+      $("confirmTitle").textContent = title || "确认操作";
+      $("confirmMessage").textContent = message || "";
+      $("confirmAccept").textContent = confirmLabel || "确认";
+      dialog.addEventListener("cancel", onCancel);
+      $("confirmCancel").addEventListener("click", onDismiss);
+      $("confirmAccept").addEventListener("click", onAccept);
+      dialog.showModal();
+      $("confirmCancel").focus();
+    });
   }
 
   function setBannerError(err) {
@@ -634,6 +698,7 @@
     }
     if (provider === "workbuddy-ai" || provider === "workbuddyai") return "workbuddy-ai";
     if (provider === "sensenova") return "sensenova";
+    if (provider === "modelscope") return "modelscope";
     if (provider === "opencode-zen-free") return "opencode-zen-free";
     if (provider === "minimax-code" || provider === "minimax-code-global" || provider === "minimax" || provider === "mcode") return "minimax-code";
     if (provider === "aistudio2api" || provider === "aistudio" || provider === "google-aistudio") return "aistudio2api";
@@ -727,7 +792,11 @@
     if (gate) gate.hidden = false;
     if (app) app.hidden = true;
     var pill = $("masterPill");
-    if (pill) { pill.className = "pill pill-muted"; pill.textContent = "需要管理密钥"; }
+    if (pill) {
+      var card = pill.closest ? pill.closest(".connection-card") : null;
+      if (card) card.className = "connection-card";
+      pill.textContent = "需要管理密钥";
+    }
     var runBtn = $("btnRunAll");
     if (runBtn) runBtn.disabled = true;
     if (message) showBanner("err", message, 8000);
@@ -742,6 +811,7 @@
 
   function handleAuthLost(message) {
     state.requestSeq++;
+    state.signedOut = true;
     state.key = "";
     state.data = null;
     state.credentials = [];
@@ -757,40 +827,221 @@
     showGate(message || "管理密钥无效或已失效，请重新输入");
   }
 
-  // ---- tabs and overview ---------------------------------------------------
+  // ---- themes and routing --------------------------------------------------
+
+  var PAGE_TITLES = {
+    overview: "概览",
+    providers: "供应商",
+    models: "模型",
+    automation: "自动化"
+  };
+
+  function prefersDark() {
+    return !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  }
+
+  function applyTheme(choice, persist) {
+    if (choice !== "light" && choice !== "dark") choice = "system";
+    state.theme = choice;
+    var resolved = choice === "system" ? (prefersDark() ? "dark" : "light") : choice;
+    document.documentElement.setAttribute("data-theme", resolved);
+    var select = $("themeSelect");
+    if (select) select.value = choice;
+    if (persist) {
+      try { localStorage.setItem(THEME_STORE, choice); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function initTheme() {
+    var saved = "system";
+    try { saved = localStorage.getItem(THEME_STORE) || "system"; } catch (e) { /* ignore */ }
+    applyTheme(saved, false);
+    if (window.matchMedia) {
+      var media = window.matchMedia("(prefers-color-scheme: dark)");
+      var onChange = function () { if (state.theme === "system") applyTheme("system", false); };
+      if (media.addEventListener) media.addEventListener("change", onChange);
+      else if (media.addListener) media.addListener(onChange);
+    }
+    var select = $("themeSelect");
+    if (select) select.addEventListener("change", function () { applyTheme(select.value, true); });
+  }
+
+  function validProvider(id) {
+    return PROVIDER_ORDER.indexOf(id) >= 0;
+  }
+
+  function parseHash(raw) {
+    var text = String(raw || "").replace(/^#/, "").replace(/^\/+/, "");
+    var parts = text.split("/").filter(Boolean).map(function (part) {
+      try { return decodeURIComponent(part); } catch (e) { return part; }
+    });
+    var view = parts[0] || "overview";
+    if (view === "accounts") return { view: "providers", provider: "workbuddy", providerTab: "credentials" };
+    if (view === "settings") return { view: "providers", provider: "workbuddy", providerTab: "config" };
+    if (!VIEW_NAMES[view]) return { view: "overview" };
+    if (view === "providers") {
+      var provider = validProvider(parts[1]) ? parts[1] : "workbuddy";
+      var providerTab = PROVIDER_TABS[parts[2]] ? parts[2] : "credentials";
+      return { view: view, provider: provider, providerTab: providerTab };
+    }
+    if (view === "models") {
+      return { view: view, provider: validProvider(parts[1]) ? parts[1] : "all" };
+    }
+    if (view === "automation") {
+      return { view: view, automationTab: AUTOMATION_TABS[parts[1]] ? parts[1] : "schedule" };
+    }
+    return { view: view };
+  }
+
+  function routeFromState() {
+    if (state.activeView === "providers") {
+      return { view: "providers", provider: state.selectedProvider, providerTab: state.providerTab };
+    }
+    if (state.activeView === "models") {
+      return { view: "models", provider: state.modelFilter };
+    }
+    if (state.activeView === "automation") {
+      return { view: "automation", automationTab: state.automationTab };
+    }
+    return { view: "overview" };
+  }
+
+  function hashForRoute(route) {
+    if (route.view === "providers") {
+      return "#/providers/" + route.provider + "/" + (route.providerTab || "credentials");
+    }
+    if (route.view === "models") {
+      return route.provider && route.provider !== "all" ? "#/models/" + route.provider : "#/models";
+    }
+    if (route.view === "automation") {
+      return "#/automation/" + (route.automationTab || "schedule");
+    }
+    return "#/overview";
+  }
+
+  function syncRouteUI() {
+    var buttons = document.querySelectorAll("[data-view-link]");
+    for (var i = 0; i < buttons.length; i++) {
+      var active = buttons[i].dataset.viewLink === state.activeView;
+      buttons[i].classList.toggle("active", active);
+      if (active) buttons[i].setAttribute("aria-current", "page");
+      else buttons[i].removeAttribute("aria-current");
+    }
+    var views = document.querySelectorAll(".view[data-view]");
+    for (var j = 0; j < views.length; j++) views[j].hidden = views[j].dataset.view !== state.activeView;
+    var title = $("pageTitle");
+    if (title) title.textContent = PAGE_TITLES[state.activeView] || "概览";
+
+    var providerTabs = document.querySelectorAll("#providerTabs [data-provider-tab]");
+    for (var p = 0; p < providerTabs.length; p++) {
+      var pActive = providerTabs[p].dataset.providerTab === state.providerTab;
+      providerTabs[p].classList.toggle("active", pActive);
+      providerTabs[p].setAttribute("aria-selected", pActive ? "true" : "false");
+    }
+    var credentials = $("providerPaneCredentials");
+    var config = $("providerPaneConfig");
+    if (credentials) credentials.hidden = state.providerTab !== "credentials";
+    if (config) config.hidden = state.providerTab !== "config";
+
+    var autoTabs = document.querySelectorAll("#automationTabs [data-automation-tab]");
+    for (var a = 0; a < autoTabs.length; a++) {
+      var aActive = autoTabs[a].dataset.automationTab === state.automationTab;
+      autoTabs[a].classList.toggle("active", aActive);
+      autoTabs[a].setAttribute("aria-selected", aActive ? "true" : "false");
+    }
+    var panes = document.querySelectorAll("[data-automation-panel]");
+    for (var q = 0; q < panes.length; q++) panes[q].hidden = panes[q].dataset.automationPanel !== state.automationTab;
+  }
+
+  function applyRoute(route) {
+    var next = route || { view: "overview" };
+    var previousProvider = state.selectedProvider;
+    var before = [state.activeView, state.selectedProvider, state.providerTab, state.modelFilter, state.automationTab].join("|");
+    state.activeView = VIEW_NAMES[next.view] ? next.view : "overview";
+    if (state.activeView === "providers") {
+      state.selectedProvider = validProvider(next.provider) ? next.provider : "workbuddy";
+      state.providerTab = PROVIDER_TABS[next.providerTab] ? next.providerTab : "credentials";
+    } else if (state.activeView === "models") {
+      state.modelFilter = validProvider(next.provider) ? next.provider : "all";
+    } else if (state.activeView === "automation") {
+      state.automationTab = AUTOMATION_TABS[next.automationTab] ? next.automationTab : "schedule";
+    }
+    if (previousProvider !== state.selectedProvider) resetCredentialForms();
+    syncRouteUI();
+    renderAll();
+    var after = [state.activeView, state.selectedProvider, state.providerTab, state.modelFilter, state.automationTab].join("|");
+    if (before !== after && state.cfg) window.scrollTo(0, 0);
+  }
+
+  function navigateRoute(route, replace) {
+    var hash = hashForRoute(route);
+    if (location.hash === hash) {
+      applyRoute(parseHash(hash));
+      return;
+    }
+    if (replace) {
+      try { history.replaceState(null, "", hash); } catch (e) { location.hash = hash; return; }
+      applyRoute(parseHash(hash));
+      return;
+    }
+    location.hash = hash;
+  }
+
+  function navigateView(view) {
+    if (view === "providers") navigateRoute({ view: "providers", provider: state.selectedProvider, providerTab: state.providerTab });
+    else if (view === "models") navigateRoute({ view: "models", provider: state.modelFilter });
+    else if (view === "automation") navigateRoute({ view: "automation", automationTab: state.automationTab });
+    else navigateRoute({ view: "overview" });
+  }
+
+  function openProvider(providerId, tab) {
+    navigateRoute({ view: "providers", provider: validProvider(providerId) ? providerId : "workbuddy", providerTab: tab || "credentials" });
+  }
 
   function selectTab(name) {
-    if (!TAB_NAMES[name]) name = "overview";
-    state.activeTab = name;
-    var buttons = document.querySelectorAll("#tabbar [data-tab]");
-    for (var i = 0; i < buttons.length; i++) {
-      var active = buttons[i].dataset.tab === name;
-      buttons[i].classList.toggle("active", active);
-      buttons[i].setAttribute("aria-selected", active ? "true" : "false");
-    }
-    var views = document.querySelectorAll(".tab-view[data-view]");
-    for (var j = 0; j < views.length; j++) views[j].hidden = views[j].dataset.view !== name;
-    try { history.replaceState(null, "", "#" + name); } catch (e) { /* ignore */ }
+    if (name === "accounts") openProvider(state.selectedProvider, "credentials");
+    else if (name === "settings") openProvider(state.selectedProvider, "config");
+    else navigateView(name);
+  }
+
+  function resetCredentialForms() {
+    ["senseNovaKeyPanel", "modelScopeTokenPanel"].forEach(function (id) {
+      var panel = $(id);
+      if (panel) panel.hidden = true;
+    });
+    ["senseKey", "modelScopeToken"].forEach(function (id) {
+      var input = $(id);
+      if (input) input.value = "";
+    });
+    ["btnShowSenseForm", "btnShowModelScopeForm"].forEach(function (id) {
+      var btn = $(id);
+      if (btn) btn.setAttribute("aria-expanded", "false");
+    });
   }
 
   function renderTopPill() {
     var pill = $("masterPill");
     if (!pill) return;
+    var card = pill.closest ? pill.closest(".connection-card") : null;
     if (!state.cfg) {
-      pill.className = "pill pill-muted";
+      if (card) card.className = "connection-card";
       pill.textContent = "正在读取";
       return;
     }
     var enabledProviders = 0;
     PROVIDER_ORDER.forEach(function (id) { if (providerEnabledInCfg(id)) enabledProviders++; });
-    pill.className = enabledProviders > 0 ? "pill pill-live" : "pill pill-off";
-    pill.textContent = enabledProviders + " 个服务启用 · " + state.credentials.length + " 个账号";
+    if (card) card.className = "connection-card " + (enabledProviders > 0 ? "live" : "off");
+    pill.textContent = "已连接 · " + enabledProviders + " 个供应商启用";
   }
 
   function renderTabCounts() {
-    var accountCount = $("tabAccountCount");
-    if (accountCount) accountCount.textContent = state.credentials.length ? String(state.credentials.length) : "";
-    var modelCount = $("tabModelCount");
+    var providerCount = $("navProviderCount");
+    if (providerCount) {
+      var enabledProviders = 0;
+      PROVIDER_ORDER.forEach(function (id) { if (providerEnabledInCfg(id)) enabledProviders++; });
+      providerCount.textContent = state.cfg ? enabledProviders + "/" + PROVIDER_ORDER.length : "";
+    }
+    var modelCount = $("navModelCount");
     if (modelCount) {
       var total = 0;
       var enabled = 0;
@@ -833,6 +1084,10 @@
     var enabledProviders = 0;
     PROVIDER_ORDER.forEach(function (id) { if (providerEnabledInCfg(id)) enabledProviders++; });
     var disabledAccounts = state.credentials.filter(function (a) { return !!a.disabled; }).length;
+    var invalidAccounts = state.credentials.filter(function (a) {
+      return !a.disabled && (a.unavailable || a.requires_sign_in || String(a.status || "").toLowerCase() === "error");
+    }).length;
+    var validAccounts = Math.max(0, state.credentials.length - disabledAccounts - invalidAccounts);
     var totalModels = 0;
     var enabledModels = 0;
     state.modelCatalog.forEach(function (provider) {
@@ -848,10 +1103,10 @@
       autoSub = state.data.enabled ? ("下次 " + earliestAutomationNextRun(tz)) : "可在自动化页开启";
     }
     var items = [
-      { label: "PROVIDERS", value: enabledProviders + " / " + PROVIDER_ORDER.length, mono: false, sub: "已启用服务 · 停用后保留账号与配置" },
-      { label: "ACCOUNTS", value: String(state.credentials.length), mono: true, sub: disabledAccounts ? (disabledAccounts + " 个已停用") : "全部账号可用" },
-      { label: "MODELS", value: enabledModels + " / " + totalModels, mono: true, sub: totalModels ? "已启用模型 / 已知模型" : "正在读取模型目录" },
-      { label: "AUTOMATION", value: autoText, mono: false, sub: autoSub }
+      { label: "已启用供应商", value: enabledProviders + " / " + PROVIDER_ORDER.length, mono: false, sub: "停用后保留凭证与配置" },
+      { label: "有效凭证", value: String(validAccounts), mono: true, sub: state.credentials.length ? ("共 " + state.credentials.length + " 个" + (disabledAccounts + invalidAccounts ? " · " + (disabledAccounts + invalidAccounts) + " 个需处理" : " · 全部可用")) : "尚未添加凭证" },
+      { label: "可用模型", value: enabledModels + " / " + totalModels, mono: true, sub: totalModels ? "已启用 / 已知模型" : "正在读取模型目录" },
+      { label: "自动化", value: autoText, mono: false, sub: autoSub }
     ];
     items.forEach(function (item) {
       root.appendChild(el("article", { class: "stat" },
@@ -882,17 +1137,17 @@
       var enabledModels = models.filter(function (model) { return !modelDisabledInCfg(id, model.id); }).length;
       var accountAction = el("button", {
         class: "btn btn-ghost btn-sm", type: "button",
-        onclick: function () { state.accountFilter = id; renderAccountsTab(); selectTab("accounts"); }
+        onclick: function () { openProvider(id, "credentials"); }
       }, el("span", { text: "管理账号" }));
       var modelAction = el("button", {
         class: "btn btn-ghost btn-sm", type: "button",
-        onclick: function () { state.modelFilter = id; renderModels(); selectTab("models"); }
+        onclick: function () { navigateRoute({ view: "models", provider: id }); }
       }, el("span", { text: "管理模型" }));
       var actions = [accountAction, modelAction];
       if (id === "workbuddy") {
         actions.push(el("button", {
           class: "btn btn-ghost btn-sm", type: "button",
-          onclick: function () { selectTab("automation"); }
+          onclick: function () { navigateView("automation"); }
         }, el("span", { text: "自动化" })));
       }
       var switchControl = makeSwitch(enabled, "启用或停用 " + meta.name, function (checked) {
@@ -932,9 +1187,9 @@
     var runs = state.data.last_runs || [];
     var latest = runs.length ? (runs[0].summary || runs[0].error || statusMeta(runs[0].status).label) : "尚无执行记录";
     var items = [
-      { label: "STATUS", value: state.data.enabled ? (state.data.loop_running ? "调度运行中" : "已开启") : "自动调度已关闭", mono: false, sub: "WorkBuddy 签到 / 任务中心 / 成长福利" },
-      { label: "NEXT RUN", value: state.data.enabled ? earliestAutomationNextRun(tz) : "—", mono: true, sub: "时区 " + tz },
-      { label: "LAST RESULT", value: latest, mono: false, sub: accounts.length ? ("托管 " + accounts.length + " 个 WorkBuddy 账号") : "尚未检测到 WorkBuddy 凭证" }
+      { label: "调度状态", value: state.data.enabled ? (state.data.loop_running ? "调度运行中" : "已开启") : "自动调度已关闭", mono: false, sub: "WorkBuddy 签到 / 任务中心 / 成长福利" },
+      { label: "下次运行", value: state.data.enabled ? earliestAutomationNextRun(tz) : "—", mono: true, sub: "时区 " + tz },
+      { label: "最近结果", value: latest, mono: false, sub: accounts.length ? ("托管 " + accounts.length + " 个 WorkBuddy 账号") : "尚未检测到 WorkBuddy 凭证" }
     ];
     items.forEach(function (item) {
       root.appendChild(el("div", { class: "mini-stat" },
@@ -945,8 +1200,142 @@
     });
   }
 
+  function renderOverviewAttention() {
+    var root = $("overviewAttention");
+    if (!root) return;
+    clear(root);
+    var items = [];
+    state.credentials.forEach(function (entry) {
+      if (entry.disabled) return;
+      var message = "";
+      if (entry.requires_sign_in) message = "需要重新登录";
+      else if (entry.unavailable) message = "当前不可用";
+      else if (String(entry.status || "").toLowerCase() === "error") message = "凭证状态异常";
+      if (!message) return;
+      var label = entry.label || entry.name || entry.id || providerMeta(entry.service).name;
+      items.push({
+        severity: "err",
+        text: label + " · " + message,
+        action: "查看凭证",
+        run: function () { openProvider(entry.service, "credentials"); }
+      });
+    });
+    if (state.data && state.data.enabled && !state.data.loop_running) {
+      items.push({
+        severity: "warn",
+        text: "自动调度已开启，但后台循环尚未运行",
+        action: "查看调度",
+        run: function () { navigateRoute({ view: "automation", automationTab: "schedule" }); }
+      });
+    }
+    var runs = (state.data && state.data.last_runs) || [];
+    if (runs.length && (runs[0].status === "failed" || runs[0].status === "partial")) {
+      items.push({
+        severity: "warn",
+        text: "最近一次自动化执行未完全成功",
+        action: "查看记录",
+        run: function () { navigateRoute({ view: "automation", automationTab: "runs" }); }
+      });
+    }
+    if (!items.length) {
+      root.hidden = true;
+      return;
+    }
+    root.hidden = false;
+    root.appendChild(el("h2", { text: "需要关注" }));
+    var list = el("div", { class: "attention-list" });
+    items.slice(0, 6).forEach(function (item) {
+      list.appendChild(el("div", { class: "attention-item" },
+        el("span", {}, el("strong", { class: "badge " + (item.severity === "err" ? "badge-failed" : "badge-partial"), text: item.severity === "err" ? "异常" : "提醒" }), item.text),
+        el("button", { class: "btn btn-secondary btn-sm", type: "button", onclick: item.run }, item.action)
+      ));
+    });
+    root.appendChild(list);
+  }
+
+  function renderProviderNav() {
+    var root = $("providerNav");
+    if (!root || !state.cfg) return;
+    clear(root);
+    PROVIDER_ORDER.forEach(function (id) {
+      var meta = providerMeta(id);
+      var enabled = providerEnabledInCfg(id);
+      var accounts = state.credentials.filter(function (entry) { return entry.service === id; }).length;
+      var active = state.selectedProvider === id;
+      root.appendChild(el("button", {
+        class: "provider-nav-item" + (active ? " active" : "") + (enabled ? " enabled" : ""),
+        type: "button",
+        "aria-current": active ? "true" : null,
+        onclick: function () { openProvider(id, state.providerTab); }
+      },
+        el("img", { src: resourceURL(meta.logo), alt: "" }),
+        el("span", { class: "provider-nav-copy" },
+          el("span", { class: "provider-nav-name", text: meta.name }),
+          el("span", { class: "provider-nav-meta", text: meta.region + " · " + accounts + " 凭证" })
+        ),
+        el("span", { class: "provider-nav-state", "aria-label": enabled ? "已启用" : "已停用" })
+      ));
+    });
+  }
+
+  function renderProviderDetail() {
+    var root = $("providerDetailHeader");
+    if (!root || !state.cfg) return;
+    var id = validProvider(state.selectedProvider) ? state.selectedProvider : "workbuddy";
+    var meta = providerMeta(id);
+    var enabled = providerEnabledInCfg(id);
+    var accounts = state.credentials.filter(function (entry) { return entry.service === id; }).length;
+    var models = providerCatalog(id).models || [];
+    var enabledModels = models.filter(function (model) { return !modelDisabledInCfg(id, model.id); }).length;
+
+    ["btnAddWorkbuddy", "btnAddWorkbuddyAI", "btnAddZen", "btnAddMiniMax", "btnAddMiniMaxGlobal", "btnAddAIStudio", "btnShowSenseForm", "btnShowModelScopeForm"].forEach(function (buttonId) {
+      var btn = $(buttonId);
+      if (btn) btn.hidden = true;
+    });
+    if (id === "workbuddy" && $("btnAddWorkbuddy")) $("btnAddWorkbuddy").hidden = false;
+    if (id === "workbuddy-ai" && $("btnAddWorkbuddyAI")) $("btnAddWorkbuddyAI").hidden = false;
+    if (id === "opencode-zen-free" && $("btnAddZen")) $("btnAddZen").hidden = false;
+    if (id === "minimax-code") {
+      if ($("btnAddMiniMax")) $("btnAddMiniMax").hidden = false;
+      if ($("btnAddMiniMaxGlobal")) $("btnAddMiniMaxGlobal").hidden = false;
+    }
+    if (id === "aistudio2api" && $("btnAddAIStudio")) $("btnAddAIStudio").hidden = false;
+    if (id === "sensenova" && $("btnShowSenseForm")) $("btnShowSenseForm").hidden = false;
+    if (id === "modelscope" && $("btnShowModelScopeForm")) $("btnShowModelScopeForm").hidden = false;
+    var oauthBox = $("oauthFlow");
+    if (oauthBox && state.oauthFlow) {
+      var oauthProvider = state.oauthFlow.provider === "minimax-code-global" ? "minimax-code" : state.oauthFlow.provider;
+      oauthBox.hidden = oauthProvider !== id;
+    }
+
+    clear(root);
+    var switchControl = makeSwitch(enabled, "启用或停用 " + meta.name, function (checked) {
+      toggleProvider(id, checked);
+    });
+    root.appendChild(el("div", { class: "provider-header-main" },
+      el("img", { class: "provider-header-logo", src: resourceURL(meta.logo), alt: "" }),
+      el("div", { class: "provider-header-copy" },
+        el("div", { class: "provider-header-title" },
+          el("h2", { text: meta.name }),
+          el("span", { class: "badge badge-none", text: meta.region }),
+          el("span", { class: "badge " + (enabled ? "badge-ok" : "badge-none"), text: enabled ? "已启用" : "已停用" })
+        ),
+        el("p", { class: "provider-header-desc", text: meta.description })
+      )
+    ));
+    root.appendChild(el("div", { class: "provider-header-actions" },
+      el("span", { class: "badge badge-none", text: meta.authLabel }),
+      el("div", { class: "provider-switch-line" }, switchControl, el("span", { text: enabled ? "启用" : "停用" })),
+      el("div", { class: "provider-header-stat" }, el("strong", { text: String(accounts) }), el("span", { text: "凭证" })),
+      el("div", { class: "provider-header-stat" }, el("strong", { text: enabledModels + "/" + models.length }), el("span", { text: "模型启用" }))
+    ));
+    var title = $("providerCredentialTitle");
+    if (title) title.textContent = meta.name + " 凭证";
+  }
+
   function renderOverview() {
     renderOverviewStats();
+    renderOverviewAttention();
     renderProviderCards();
     renderOverviewAutomation();
   }
@@ -954,7 +1343,7 @@
   async function toggleProvider(providerId, enabled) {
     if (state.providerSaving || !state.cfg) return;
     if (hasDirtyState()) {
-      renderOverview();
+      renderAll();
       showBanner("warn", "请先保存或还原未保存的修改，再启停供应商");
       return;
     }
@@ -972,7 +1361,7 @@
       showBanner("ok", (enabled ? "已启用 " : "已停用 ") + meta.name + "，配置已生效");
     } catch (err) {
       setBannerError(err);
-      renderOverview();
+      renderAll();
     } finally {
       state.providerSaving = false;
       setBusy(false);
@@ -983,22 +1372,7 @@
 
   function renderAccountFilters() {
     var root = $("accountFilters");
-    if (!root) return;
-    clear(root);
-    var total = state.credentials.length;
-    var items = [{ id: "all", name: "全部", count: total }];
-    PROVIDER_ORDER.forEach(function (id) {
-      var count = state.credentials.filter(function (entry) { return entry.service === id; }).length;
-      items.push({ id: id, name: providerMeta(id).name, count: count });
-    });
-    items.forEach(function (item) {
-      var active = state.accountFilter === item.id;
-      root.appendChild(el("button", {
-        class: "chip-tab" + (active ? " active" : ""), type: "button", role: "tab",
-        "aria-selected": active ? "true" : "false",
-        onclick: function () { state.accountFilter = item.id; renderAccountsTab(); }
-      }, el("span", { text: item.name }), el("span", { class: "count", text: String(item.count) })));
-    });
+    if (root) clear(root);
   }
 
   function accountInitial(entry) {
@@ -1022,29 +1396,20 @@
 
   function renderAccountsTab() {
     if (!$("accountRows")) return;
-    renderAccountFilters();
     var root = $("accountRows");
     clear(root);
     var hint = $("accountSummaryHint");
-    var filtered = state.credentials.filter(function (entry) {
-      return state.accountFilter === "all" || entry.service === state.accountFilter;
-    });
+    var providerId = validProvider(state.selectedProvider) ? state.selectedProvider : "workbuddy";
+    var meta = providerMeta(providerId);
+    var filtered = state.credentials.filter(function (entry) { return entry.service === providerId; });
     if (hint) {
-      if (state.accountFilter === "all") hint.textContent = "共 " + state.credentials.length + " 个账号；WorkBuddy、SenseNova、ModelScope 与 MiniMax Code 支持多账号/多 Key，OpenCode Zen 为单公共凭证。";
-      else {
-        var meta = providerMeta(state.accountFilter);
-        hint.textContent = meta.name + "：" + filtered.length + " 个账号" + (meta.multi ? "（支持继续添加）" : "（单凭证，重复添加会替换）");
-      }
+      hint.textContent = filtered.length + " 个凭证 · " + (meta.multi ? "支持多个账号" : "单凭证，重复添加会替换");
     }
     if (!filtered.length) {
-      var message = state.accountFilter === "all"
-        ? "尚未检测到账号。可使用上方 OAuth 按钮或下方 SenseNova API Key 表单添加。"
-        : "尚未添加 " + providerMeta(state.accountFilter).name + " 账号。";
-      root.appendChild(el("div", { class: "empty", text: message }));
+      root.appendChild(el("div", { class: "empty", text: "尚未添加 " + meta.name + " 凭证。请使用上方的添加按钮开始配置。" }));
       return;
     }
     filtered.forEach(function (entry) {
-      var meta = providerMeta(entry.service);
       var label = entry.label || entry.name || entry.id || (meta.name + " 账号");
       var fileLabel = entry.name || entry.id || "";
       var metaParts = [];
@@ -1143,7 +1508,8 @@
   async function deleteCredential(entry) {
     if (state.accountBusy) return;
     var label = entry.label || entry.name || entry.id || "账号";
-    if (!window.confirm("确定删除账号「" + label + "」吗？此操作会删除对应的凭证文件。")) return;
+    var confirmed = await confirmAction("删除账号", "确定删除账号「" + label + "」吗？此操作会删除对应的凭证文件，且无法在本页撤销。", "删除账号");
+    if (!confirmed) return;
     state.accountBusy = true;
     setBusy(true);
     try {
@@ -1178,6 +1544,8 @@
     try {
       var resp = await mgmtFetch(SENSENOVA_ACCOUNTS_PATH, { method: "POST", body: JSON.stringify(payload) });
       if (keyInput) keyInput.value = "";
+      if ($("senseNovaKeyPanel")) $("senseNovaKeyPanel").hidden = true;
+      if ($("btnShowSenseForm")) $("btnShowSenseForm").setAttribute("aria-expanded", "false");
       await reloadAfterAccountChange();
       var savedLabel = resp && (resp.label || resp.name) ? (resp.label || resp.name) : "SenseNova 凭证";
       showBanner("ok", "已保存 " + savedLabel);
@@ -1208,6 +1576,8 @@
     try {
       var resp = await mgmtFetch(MODELSCOPE_ACCOUNTS_PATH, { method: "POST", body: JSON.stringify(payload) });
       if (tokenInput) tokenInput.value = "";
+      if ($("modelScopeTokenPanel")) $("modelScopeTokenPanel").hidden = true;
+      if ($("btnShowModelScopeForm")) $("btnShowModelScopeForm").setAttribute("aria-expanded", "false");
       await reloadAfterAccountChange();
       var savedLabel = resp && (resp.label || resp.name) ? (resp.label || resp.name) : "ModelScope 凭证";
       showBanner("ok", "已保存 " + savedLabel);
@@ -1395,7 +1765,11 @@
       root.appendChild(el("button", {
         class: "chip-tab" + (active ? " active" : ""), type: "button", role: "tab",
         "aria-selected": active ? "true" : "false",
-        onclick: function () { state.modelFilter = item.id; renderModels(); }
+        onclick: function () {
+          state.modelFilter = item.id;
+          try { history.replaceState(null, "", hashForRoute({ view: "models", provider: item.id })); } catch (e) { /* ignore */ }
+          renderModels();
+        }
       }, el("span", { text: item.name }), el("span", { class: "count", text: item.enabled + "/" + item.total })));
     });
   }
@@ -1436,6 +1810,10 @@
     if (!$("modelList")) return;
     var dirtyHint = $("modelDirtyHint");
     if (dirtyHint) dirtyHint.hidden = !state.modelDirty;
+    var dirtyBar = $("modelDirtyBar");
+    if (dirtyBar) dirtyBar.hidden = !state.modelDirty;
+    var onlyDisabled = $("modelOnlyDisabled");
+    if (onlyDisabled) onlyDisabled.checked = !!state.modelOnlyDisabled;
     renderModelFilters();
     var root = $("modelList");
     clear(root);
@@ -1446,10 +1824,11 @@
       var meta = providerMeta(providerId);
       var allModels = providerCatalog(providerId).models || [];
       var models = allModels.filter(function (model) {
+        if (state.modelOnlyDisabled && !modelDraftIsDisabled(providerId, model.id)) return false;
         if (!search) return true;
         return lower(model.id).indexOf(search) >= 0 || lower(model.name).indexOf(search) >= 0;
       });
-      if (search && !models.length) return;
+      if ((search || state.modelOnlyDisabled) && !models.length) return;
       rendered++;
       var enabledCount = allModels.filter(function (model) { return !modelDraftIsDisabled(providerId, model.id); }).length;
       var providerOn = providerEnabledInCfg(providerId);
@@ -1502,7 +1881,10 @@
       root.appendChild(group);
     });
     if (!rendered) {
-      root.appendChild(el("div", { class: "empty", text: search ? ("没有匹配「" + state.modelSearch + "」的模型。") : "暂无模型目录。" }));
+      var emptyText = "暂无模型目录。";
+      if (state.modelOnlyDisabled && !search) emptyText = "当前筛选下没有已停用的模型。";
+      else if (search) emptyText = "没有匹配「" + state.modelSearch + "」的模型。";
+      root.appendChild(el("div", { class: "empty", text: emptyText }));
     }
   }
 
@@ -1675,12 +2057,13 @@
     );
 
     root.appendChild(namingCard);
-    root.appendChild(wbCard);
-    root.appendChild(snCard);
-    root.appendChild(msCard);
-    root.appendChild(ozCard);
-    root.appendChild(mmCard);
-    root.appendChild(aiCard);
+    var providerId = validProvider(state.selectedProvider) ? state.selectedProvider : "workbuddy";
+    if (providerId === "workbuddy" || providerId === "workbuddy-ai") root.appendChild(wbCard);
+    else if (providerId === "sensenova") root.appendChild(snCard);
+    else if (providerId === "modelscope") root.appendChild(msCard);
+    else if (providerId === "opencode-zen-free") root.appendChild(ozCard);
+    else if (providerId === "minimax-code") root.appendChild(mmCard);
+    else if (providerId === "aistudio2api") root.appendChild(aiCard);
   }
 
   async function saveSettings() {
@@ -1898,9 +2281,12 @@
   // ---- rendering -----------------------------------------------------------
 
   function renderAll() {
+    syncRouteUI();
     renderTopPill();
     renderTabCounts();
     renderOverview();
+    renderProviderNav();
+    renderProviderDetail();
     renderAccountsTab();
     renderModels();
     renderSettings();
@@ -1912,6 +2298,8 @@
     renderAutomationRuns();
     var hint = $("dirtyHint");
     if (hint) hint.hidden = !state.dirty;
+    var updated = $("lastUpdated");
+    if (updated) updated.textContent = state.lastUpdated ? "更新于 " + fmtClock(state.lastUpdated) : "";
     var last = $("lastRefresh");
     if (last) last.textContent = state.lastUpdated ? "更新于 " + fmtClock(state.lastUpdated) : "";
     updateControls();
@@ -1952,10 +2340,10 @@
     var latest = runs.length ? fmtDate(runs[0].finished_at || runs[0].started_at, tz) : "—";
     var loopText = state.data.enabled ? (state.data.loop_running ? "运行中" : "已开启") : "已关闭";
     var statItems = [
-      { label: "AUTOMATION", value: loopText, valueClass: "", sub: "时区 " + tz + (state.data.run_on_start ? " · 启动补跑开" : " · 启动补跑关") },
-      { label: "NEXT RUN", value: state.data.enabled ? earliestAutomationNextRun(tz) : "—", valueClass: "mono", sub: "距离下一次计划执行" },
-      { label: "ACCOUNTS", value: String(accounts.length), valueClass: "mono", sub: accounts.length ? (enabled + " 个启用 · " + disabled + " 个停用") : "尚未检测到 WorkBuddy 凭证" },
-      { label: "RECENT ACTIVITY", value: latest, valueClass: "mono", sub: runs.length ? ("成功 " + counts.ok + " · 跳过 " + counts.skipped + " · 失败 " + (counts.failed + counts.partial)) : "尚无执行记录" }
+      { label: "调度状态", value: loopText, valueClass: "", sub: "时区 " + tz + (state.data.run_on_start ? " · 启动补跑开" : " · 启动补跑关") },
+      { label: "下次运行", value: state.data.enabled ? earliestAutomationNextRun(tz) : "—", valueClass: "mono", sub: "距离下一次计划执行" },
+      { label: "托管账号", value: String(accounts.length), valueClass: "mono", sub: accounts.length ? (enabled + " 个启用 · " + disabled + " 个停用") : "尚未检测到 WorkBuddy 凭证" },
+      { label: "近期活动", value: latest, valueClass: "mono", sub: runs.length ? ("成功 " + counts.ok + " · 跳过 " + counts.skipped + " · 失败 " + (counts.failed + counts.partial)) : "尚无执行记录" }
     ];
     statItems.forEach(function (item) {
       root.appendChild(el("article", { class: "stat" },
@@ -2218,7 +2606,7 @@
     var hint = $("accountHint");
     if (hint) hint.textContent = accounts.length ? (accounts.length + " 个账号 · 支持单账号/单任务手动运行") : "";
     if (!accounts.length) {
-      root.appendChild(el("div", { class: "empty", text: "尚未检测到 WorkBuddy 凭证。请先在「账号」页添加 WorkBuddy 账号。" }));
+      root.appendChild(el("div", { class: "empty", text: "尚未检测到 WorkBuddy 凭证。请先在「供应商 > WorkBuddy」中添加账号。" }));
       return;
     }
     var jobs = providerJobs("workbuddy");
@@ -2283,8 +2671,13 @@
     if (!state.data) return;
     var tz = state.data.timezone || "Asia/Shanghai";
     var runs = state.data.last_runs || [];
+    var filter = state.runResultFilter || "all";
+    if (filter !== "all") {
+      runs = runs.filter(function (rec) { return rec.status === filter; });
+    }
     if (!runs.length) {
-      body.appendChild(el("tr", {}, el("td", { colspan: "6", class: "empty", text: "暂无执行记录，点击上方“运行全部任务”开始第一轮。" })));
+      var emptyText = filter === "all" ? "暂无执行记录，点击上方“运行全部任务”开始第一轮。" : "当前结果筛选下没有执行记录。";
+      body.appendChild(el("tr", {}, el("td", { colspan: "6", class: "empty", text: emptyText })));
       return;
     }
     runs.slice(0, 30).forEach(function (rec) {
@@ -2308,6 +2701,7 @@
       showBanner("err", "请输入有效的 CPA 管理密钥（仅可见 ASCII 字符）");
       return;
     }
+    state.signedOut = false;
     state.key = key;
     rememberSessionKey(key);
     if (input) input.value = "";
@@ -2318,11 +2712,82 @@
   function bindEvents() {
     var keyForm = $("keyForm");
     if (keyForm) keyForm.addEventListener("submit", submitKey);
+    var keyToggle = $("keyToggle");
+    if (keyToggle) {
+      keyToggle.addEventListener("click", function () {
+        var input = $("keyInput");
+        if (!input) return;
+        var show = input.type === "password";
+        input.type = show ? "text" : "password";
+        keyToggle.setAttribute("aria-pressed", show ? "true" : "false");
+        keyToggle.setAttribute("aria-label", show ? "隐藏管理密钥" : "显示管理密钥");
+        input.focus();
+      });
+    }
+
+    var logout = $("btnLogout");
+    if (logout) {
+      logout.addEventListener("click", async function () {
+        if (hasDirtyState()) {
+          var discard = await confirmAction("退出当前会话", "当前有未保存的修改，退出后将丢失。确定继续吗？", "退出会话");
+          if (!discard) return;
+        }
+        cancelOAuthFlow(true);
+        state.requestSeq++;
+        state.signedOut = true;
+        state.key = "";
+        state.cfg = null;
+        state.autoCfg = null;
+        state.data = null;
+        state.credentials = [];
+        state.modelCatalog = [];
+        state.dirty = false;
+        state.settingsDirty = false;
+        state.modelDirty = false;
+        state.draft = null;
+        state.settingsDraft = null;
+        state.modelDraft = null;
+        forgetSessionKey();
+        showGate();
+        showToast("ok", "已清除当前页面的管理密钥");
+      });
+    }
+
+    var sidebarNav = $("sidebarNav");
+    if (sidebarNav) {
+      sidebarNav.addEventListener("click", function (event) {
+        var btn = event.target && event.target.closest ? event.target.closest("[data-view-link]") : null;
+        if (btn) navigateView(btn.dataset.viewLink);
+      });
+    }
+    var openers = document.querySelectorAll("[data-open-view]");
+    for (var o = 0; o < openers.length; o++) {
+      openers[o].addEventListener("click", function (event) {
+        if (event.currentTarget && event.currentTarget.dataset.openView) navigateView(event.currentTarget.dataset.openView);
+      });
+    }
+
+    window.addEventListener("hashchange", function () {
+      var route = parseHash(location.hash);
+      applyRoute(route);
+      var canonical = hashForRoute(routeFromState());
+      if (location.hash !== canonical) {
+        try { history.replaceState(null, "", canonical); } catch (e) { /* ignore */ }
+      }
+    });
+    window.addEventListener("beforeunload", function (event) {
+      if (!hasDirtyState()) return;
+      event.preventDefault();
+      event.returnValue = "";
+    });
 
     var refreshBtn = $("btnRefresh");
     if (refreshBtn) {
       refreshBtn.addEventListener("click", async function () {
-        if (hasDirtyState() && !window.confirm("有未保存的配置或调度修改，确定刷新并丢弃吗？")) return;
+        if (hasDirtyState()) {
+          var discard = await confirmAction("刷新并丢弃修改", "当前有未保存的配置、模型或调度修改，确定刷新并丢弃吗？", "刷新并丢弃");
+          if (!discard) return;
+        }
         state.dirty = false;
         state.settingsDirty = false;
         state.modelDirty = false;
@@ -2331,18 +2796,19 @@
       });
     }
 
-    var tabbar = $("tabbar");
-    if (tabbar) {
-      tabbar.addEventListener("click", function (event) {
-        var btn = event.target && event.target.closest ? event.target.closest("[data-tab]") : null;
-        if (btn) selectTab(btn.dataset.tab);
+    var providerTabs = $("providerTabs");
+    if (providerTabs) {
+      providerTabs.addEventListener("click", function (event) {
+        var btn = event.target && event.target.closest ? event.target.closest("[data-provider-tab]") : null;
+        if (btn) navigateRoute({ view: "providers", provider: state.selectedProvider, providerTab: btn.dataset.providerTab });
       });
     }
-    var openers = document.querySelectorAll("[data-open-tab]");
-    for (var o = 0; o < openers.length; o++) {
-      openers[o].addEventListener("click", function (event) {
-        var btn = event.currentTarget;
-        if (btn && btn.dataset.openTab) selectTab(btn.dataset.openTab);
+
+    var automationTabs = $("automationTabs");
+    if (automationTabs) {
+      automationTabs.addEventListener("click", function (event) {
+        var btn = event.target && event.target.closest ? event.target.closest("[data-automation-tab]") : null;
+        if (btn) navigateRoute({ view: "automation", automationTab: btn.dataset.automationTab });
       });
     }
 
@@ -2368,11 +2834,52 @@
     if (senseForm) senseForm.addEventListener("submit", submitSenseNovaKey);
     var modelScopeForm = $("modelScopeTokenForm");
     if (modelScopeForm) modelScopeForm.addEventListener("submit", submitModelScopeToken);
+    var senseShow = $("btnShowSenseForm");
+    if (senseShow) {
+      senseShow.addEventListener("click", function () {
+        var panel = $("senseNovaKeyPanel");
+        if (!panel) return;
+        panel.hidden = !panel.hidden;
+        if (panel.hidden && $("senseKey")) $("senseKey").value = "";
+        senseShow.setAttribute("aria-expanded", panel.hidden ? "false" : "true");
+        if (!panel.hidden && $("senseKey")) $("senseKey").focus();
+      });
+    }
+    var modelScopeShow = $("btnShowModelScopeForm");
+    if (modelScopeShow) {
+      modelScopeShow.addEventListener("click", function () {
+        var panel = $("modelScopeTokenPanel");
+        if (!panel) return;
+        panel.hidden = !panel.hidden;
+        if (panel.hidden && $("modelScopeToken")) $("modelScopeToken").value = "";
+        modelScopeShow.setAttribute("aria-expanded", panel.hidden ? "false" : "true");
+        if (!panel.hidden && $("modelScopeToken")) $("modelScopeToken").focus();
+      });
+    }
+    var closeForms = document.querySelectorAll("[data-close-credential-form]");
+    for (var c = 0; c < closeForms.length; c++) {
+      closeForms[c].addEventListener("click", function (event) {
+        var panelId = event.currentTarget.dataset.closeCredentialForm;
+        var panel = $(panelId);
+        if (panel) panel.hidden = true;
+        if (panelId === "senseNovaKeyPanel" && $("senseKey")) $("senseKey").value = "";
+        if (panelId === "modelScopeTokenPanel" && $("modelScopeToken")) $("modelScopeToken").value = "";
+        if (panelId === "senseNovaKeyPanel" && $("btnShowSenseForm")) $("btnShowSenseForm").setAttribute("aria-expanded", "false");
+        if (panelId === "modelScopeTokenPanel" && $("btnShowModelScopeForm")) $("btnShowModelScopeForm").setAttribute("aria-expanded", "false");
+      });
+    }
 
     var modelSearch = $("modelSearch");
     if (modelSearch) {
       modelSearch.addEventListener("input", function () {
         state.modelSearch = modelSearch.value;
+        renderModels();
+      });
+    }
+    var onlyDisabled = $("modelOnlyDisabled");
+    if (onlyDisabled) {
+      onlyDisabled.addEventListener("change", function () {
+        state.modelOnlyDisabled = !!onlyDisabled.checked;
         renderModels();
       });
     }
@@ -2388,6 +2895,13 @@
 
     var runAllBtn = $("btnRunAll");
     if (runAllBtn) runAllBtn.addEventListener("click", function () { runJobs({ provider: "workbuddy" }); });
+    var runFilter = $("runResultFilter");
+    if (runFilter) {
+      runFilter.addEventListener("change", function () {
+        state.runResultFilter = runFilter.value;
+        renderAutomationRuns();
+      });
+    }
     var saveBtn = $("btnSave");
     if (saveBtn) saveBtn.addEventListener("click", function () { saveSchedule(); });
     var reloadBtn = $("btnReloadDraft");
@@ -2402,11 +2916,17 @@
   }
 
   async function init() {
+    initTheme();
     bindEvents();
-    var initialTab = location.hash ? location.hash.slice(1) : "overview";
-    selectTab(TAB_NAMES[initialTab] ? initialTab : "overview");
+    var initialRoute = parseHash(location.hash);
+    applyRoute(initialRoute);
+    var normalized = hashForRoute(initialRoute);
+    if (location.hash !== normalized) {
+      try { history.replaceState(null, "", normalized); } catch (e) { /* ignore */ }
+    }
     var initial = sessionKey() || panelAuthKey();
     if (initial) {
+      state.signedOut = false;
       state.key = initial;
       var ok = await loadAll({ silent: false });
       if (!ok && activeKey()) showGate("无法读取控制台状态，请检查 CPA 服务与密钥");

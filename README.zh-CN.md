@@ -221,20 +221,24 @@ OpenCode Zen Free / Google AI Studio 的 OAuth 卡片，并按上文添加 Sense
 （`/v0/resource/plugins/omc-free-tier/automation`）。页面本身不含密钥或凭证内容，
 所有数据与操作都通过 CPA 受认证管理接口完成：
 
-- **概览**：启用/停用各供应商，查看账号数、模型数以及 WorkBuddy 自动化摘要。
-- **账号**：统一列出、启停、刷新和删除各供应商凭证；支持 WorkBuddy、WorkBuddy AI、
-  MiniMax Code 中国版/国际版、OpenCode Zen Free 和 Google AI Studio 的 OAuth 添加流程，以及
-  多次提交不同 SenseNova API Key 来配置多账号。
-- **模型**：按供应商查看模型目录，可逐个启停或整家供应商一键启停；修改写入
-  `disabled_models` / `exclude_models`，由 CPA 热重载插件生效。
-- **配置**：编辑 WorkBuddy 并发与客户端版本、SenseNova 并发与 Base URL、OpenCode Zen
-  并发与版本、MiniMax Code 并发/站点/Gateway 地址、Google AI Studio 数据目录/代理/并发/
-  `-build` 开关，以及 Codex 等客户端中模型 ID / 名称的供应商标识开关。
-- **WorkBuddy 自动化**：保留原有调度、手动运行、账号状态与执行记录界面。
+- **概览**：展示启用供应商数、有效凭证数、可用模型数和自动化状态；供应商卡片提供启停、
+  凭证数、模型数与快捷入口，仅根据现有凭证状态和运行记录显示需要关注的事项。
+- **供应商**：按供应商集中管理「凭证」和「配置」。凭证页支持 WorkBuddy、WorkBuddy AI、
+  MiniMax Code 中国版/国际版、OpenCode Zen Free 和 Google AI Studio 的 OAuth 添加流程，
+  多次提交不同 SenseNova API Key 或 ModelScope 访问令牌，以及凭证启停、刷新和删除；
+  配置页只显示当前供应商字段，并统一提供模型 ID / 名称的供应商标识开关。
+- **模型**：支持供应商筛选、搜索、“仅看已停用”和整家供应商批量启停；修改写入
+  `disabled_models` / `exclude_models`，通过底部保存栏由 CPA 热重载插件生效。
+- **自动化**：状态摘要加「调度 / 托管账号 / 运行记录」三个子页，保留手动运行、账号详情、
+  结果筛选与执行记录。
 
-WorkBuddy、WorkBuddy AI、MiniMax Code、SenseNova 和 Google AI Studio 均支持任意数量的账号
-或 Key；OpenCode Zen Free 只有一个共享免密凭证，重复添加会替换该凭证。停用供应商或模型
-不会删除凭证和配置，只是停止向 CPA 发布对应模型并拒绝执行。
+控制台支持自动、浅色和深色主题，切换页面时保留未保存草稿，删除操作使用明确确认框，
+并通过 `#/providers/sensenova/credentials`、`#/automation/accounts` 等客户端哈希路由
+保留当前视图。
+
+WorkBuddy、WorkBuddy AI、MiniMax Code、SenseNova、ModelScope 和 Google AI Studio 均支持
+任意数量的账号或 Key；OpenCode Zen Free 只有一个共享免密凭证，重复添加会替换该凭证。
+停用供应商或模型不会删除凭证和配置，只是停止向 CPA 发布对应模型并拒绝执行。
 
 > 从 `omc-workbuddy-oauth` 升级时：插件、商店标识和配置键已改为 `omc-free-tier`。已有的
 > `"type": "workbuddy"` 凭证文件仍然有效，只需把原 WorkBuddy 配置迁移到

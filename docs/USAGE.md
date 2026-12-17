@@ -116,10 +116,13 @@ the management API) is documented in [AUTOMATION.md](AUTOMATION.md).
 The plugin also registers an authenticated **OMC Free Tier 控制台** page in CPA's
 plugin pages sidebar (`/v0/resource/plugins/omc-free-tier/automation`). It manages
 multiple WorkBuddy / WorkBuddy AI / MiniMax Code / Google AI Studio OAuth accounts,
-multiple SenseNova API keys, the single OpenCode Zen Free keyless credential,
-per-provider enable/disable switches,
-per-model enable/disable switches, provider settings, and the WorkBuddy automation
-scheduler. Provider and model switches update `disabled_providers` and
+multiple SenseNova API keys and ModelScope access tokens, the single OpenCode Zen
+Free keyless credential, provider and model switches, provider settings, and the
+WorkBuddy automation scheduler. The console is organized into Overview, Providers,
+Models and Automation, supports system/light/dark themes, and keeps the current
+view in a client-side hash route. Per-provider credential and configuration panes
+replace the former separate accounts and settings pages. Provider and model
+switches update `disabled_providers` and
 `disabled_models` (or the existing per-provider `exclude_models` lists) through
 CPA's configuration API and take effect after the plugin hot reload. The console
 reads model metadata from `GET /v0/management/plugins/omc-free-tier/models` and
