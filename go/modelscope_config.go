@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -19,6 +20,14 @@ type modelScopeConfig struct {
 	MaxConcurrency int      `yaml:"max_concurrency"`
 	BaseURL        string   `yaml:"base_url"`
 	ExcludeModels  []string `yaml:"exclude_models"`
+}
+
+// modelScopeModelIDLike accepts ModelScope catalogue keys, which keep their
+// vendor segment (for example Qwen/Qwen3.5-27B), as well as a bare model name.
+var modelScopeModelIDLike = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,126}(?:/[A-Za-z0-9][A-Za-z0-9._-]{0,126})?$`)
+
+func validModelScopeModelID(id string) bool {
+	return len(id) > 0 && len(id) <= 128 && modelScopeModelIDLike.MatchString(id)
 }
 
 func defaultModelScopeConfig() modelScopeConfig {
@@ -90,7 +99,7 @@ func cleanModelScopeModelList(values []string) ([]string, error) {
 			if id == "" {
 				continue
 			}
-			if !modelIDLike.MatchString(id) {
+			if !validModelScopeModelID(id) {
 				return nil, fmt.Errorf("invalid modelscope plugin configuration: exclude_models entry %q is not a model id", part)
 			}
 			if _, ok := seen[id]; ok {

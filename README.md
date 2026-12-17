@@ -171,6 +171,10 @@ ModelScope's API-Inference service uses an access token from the ModelScope
 console. It is an API-key provider, not an OAuth provider, so it does not add an
 OAuth login card.
 
+ModelScope model discovery requires **CPA v8.0.70 or later**: earlier hosts only
+match the plugin's OAuth identifiers for per-auth `model.for_auth` discovery and
+executor binding, so the `modelscope` credential loads without publishing models.
+
 Add a credential file to CPA's auth directory:
 
 ```json

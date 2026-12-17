@@ -100,6 +100,12 @@ func resetPluginState() {
 	miniMaxCodeGateMu.Lock()
 	miniMaxCodeGates = map[string]*miniMaxCodeGate{}
 	miniMaxCodeGateMu.Unlock()
+	modelScopeModelsMu.Lock()
+	modelScopeModelsCache = map[string]modelScopeModelCacheEntry{}
+	modelScopeModelsMu.Unlock()
+	modelScopeGateMu.Lock()
+	modelScopeGates = map[string]*modelScopeGate{}
+	modelScopeGateMu.Unlock()
 	resetConversationKeyCache()
 	_ = configure(nil)
 }

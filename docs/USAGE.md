@@ -10,6 +10,10 @@
   **CPA v8.0.51 or later** for distinct per-entry names and logos on the WorkBuddy,
   WorkBuddy AI, OpenCode Zen Free and Google AI Studio cards. On an older host the identifiers still
   work with the plugin's own default decoration.
+- **CPA v8.0.70 or later** for ModelScope and other API-key credentials declared
+  through `credential_providers`: earlier hosts match only the OAuth
+  `identifiers` when calling `model.for_auth` or binding the plugin executor, so
+  a ModelScope credential loads but publishes no models.
 - Go 1.27.4 for local development. Google AI Studio links prebuilt SpiderMonkey and
   libwebp static libraries; the Makefile downloads the host target's dependencies
   (`make aistudio-deps`) and wraps Zig 0.17.0 on Linux/macOS when no compiler is
@@ -390,6 +394,11 @@ never echoes the API key. Re-submitting the same key replaces the same file.
   buckets instead of inventing remaining balances.
 
 ## ModelScope API-Inference
+
+ModelScope model discovery and execution require **CPA v8.0.70 or later**. Hosts
+up to v8.0.69 only match the plugin's OAuth `identifiers` for per-auth model
+discovery and executor binding, so the `modelscope` credential loads but shows
+no models.
 
 Create a ModelScope access token in the ModelScope console and save an auth file
 in CPA's auth directory:

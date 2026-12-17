@@ -366,6 +366,9 @@ func configure(raw []byte) error {
 	if err := configureSenseNova(raw); err != nil {
 		return err
 	}
+	if err := configureModelScope(raw); err != nil {
+		return err
+	}
 	if err := configureMiniMaxCode(raw); err != nil {
 		return err
 	}
@@ -492,7 +495,8 @@ func cleanDisabledModels(values []string) ([]string, error) {
 				return nil, fmt.Errorf("invalid plugin configuration: disabled_models entry %q names an unsupported provider", part)
 			}
 			modelID := strings.ToLower(strings.TrimSpace(modelRaw))
-			if modelID == "" || len(modelID) > 128 || !modelIDLike.MatchString(modelID) {
+			if (providerID == modelScopeProvider && !validModelScopeModelID(modelID)) ||
+				(providerID != modelScopeProvider && (modelID == "" || len(modelID) > 128 || !modelIDLike.MatchString(modelID))) {
 				return nil, fmt.Errorf("invalid plugin configuration: disabled_models entry %q is not a model id", part)
 			}
 			entry := providerID + ":" + modelID

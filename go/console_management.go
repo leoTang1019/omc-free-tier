@@ -51,6 +51,7 @@ func handleConsoleManagement(req pluginapi.ManagementRequest) (pluginapi.Managem
 			consoleWorkBuddyProvider(siteWorkBuddy, "WorkBuddy"),
 			consoleWorkBuddyProvider(siteWorkBuddyAI, "WorkBuddy AI"),
 			consoleSenseNovaProvider(),
+			consoleModelScopeProvider(),
 			consoleOpenCodeZenProvider(),
 			consoleMiniMaxCodeProvider(),
 			consoleAIStudioProvider(),
@@ -178,6 +179,72 @@ func consoleSenseNovaProvider() consoleProviderModels {
 		ID:      senseNovaProvider,
 		Name:    senseNovaDisplayName,
 		Enabled: providerEnabled(senseNovaProvider),
+		Models:  models,
+	}
+}
+
+func consoleModelScopeProvider() consoleProviderModels {
+	byID := make(map[string]modelScopeModel)
+	for _, model := range modelScopeFallbackCatalogue {
+		id := strings.ToLower(strings.TrimSpace(model.Key))
+		if id != "" {
+			byID[id] = model
+		}
+	}
+	modelScopeModelsMu.Lock()
+	for _, entry := range modelScopeModelsCache {
+		for _, model := range entry.models {
+			id := strings.ToLower(strings.TrimSpace(model.Key))
+			if id != "" {
+				byID[id] = model
+			}
+		}
+	}
+	modelScopeModelsMu.Unlock()
+	for _, raw := range getModelScopeConfig().ExcludeModels {
+		id := strings.ToLower(strings.TrimSpace(raw))
+		if id == "" {
+			continue
+		}
+		if _, ok := byID[id]; !ok {
+			byID[id] = modelScopeModel{Key: id, Name: modelScopeShortName(id)}
+		}
+	}
+	for _, raw := range getConfig().DisabledModels {
+		provider, model, ok := strings.Cut(raw, ":")
+		if !ok || provider != modelScopeProvider || model == "" {
+			continue
+		}
+		if _, exists := byID[model]; !exists {
+			byID[model] = modelScopeModel{Key: model, Name: modelScopeShortName(model)}
+		}
+	}
+
+	models := make([]consoleModelEntry, 0, len(byID))
+	for id, model := range byID {
+		disabledBy := make([]string, 0, 2)
+		if modelScopeModelExcluded(id) {
+			disabledBy = append(disabledBy, "exclude_models")
+		}
+		if modelConfigDisabled(modelScopeProvider, id) {
+			disabledBy = append(disabledBy, "disabled_models")
+		}
+		models = append(models, consoleModelEntry{
+			ID:             id,
+			Name:           firstNonEmpty(model.Name, modelScopeShortName(id), id),
+			Disabled:       len(disabledBy) > 0,
+			DisabledBy:     disabledBy,
+			ContextLength:  model.Context,
+			SupportsImages: containsFold(model.Inputs, "image"),
+			Reasoning:      model.Reasoning || len(model.Efforts) > 0,
+			Efforts:        append([]string(nil), model.Efforts...),
+		})
+	}
+	sortConsoleModels(models)
+	return consoleProviderModels{
+		ID:      modelScopeProvider,
+		Name:    modelScopeDisplayName,
+		Enabled: providerEnabled(modelScopeProvider),
 		Models:  models,
 	}
 }

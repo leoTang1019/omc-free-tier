@@ -298,7 +298,7 @@ func TestParseAuthRejectsForeignFiles(t *testing.T) {
 }
 
 func TestManagementServesPublishedBytes(t *testing.T) {
-	for name, contentType := range map[string]string{"logo.png": "image/png", "workbuddy.svg": "image/svg+xml", "codebuddy-color.svg": "image/svg+xml", "zen.png": "image/png", "sensenova.png": "image/png", "minimax.png": "image/png"} {
+	for name, contentType := range map[string]string{"logo.png": "image/png", "workbuddy.svg": "image/svg+xml", "codebuddy-color.svg": "image/svg+xml", "zen.png": "image/png", "sensenova.png": "image/png", "modelscope.svg": "image/svg+xml", "minimax.png": "image/png", "aistudio.svg": "image/svg+xml"} {
 		want, err := os.ReadFile("../assets/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -391,7 +391,7 @@ func TestManagementRejectsWritesAndUnknownPaths(t *testing.T) {
 func TestEmbeddedAssetsMatchPublishedOnes(t *testing.T) {
 	// The declaration is authored where the plugin embeds it; the three marks are
 	// published from assets/ and embedded from go/assets/.
-	for _, name := range []string{"logo.png", "workbuddy.svg", "codebuddy-color.svg", "zen.png", "sensenova.png", "minimax.png"} {
+	for _, name := range []string{"logo.png", "workbuddy.svg", "codebuddy-color.svg", "zen.png", "sensenova.png", "modelscope.svg", "minimax.png", "aistudio.svg"} {
 		published, err := os.ReadFile("../assets/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -417,6 +417,7 @@ func TestConfigurationValidation(t *testing.T) {
 		"provider_model_prefix: false",
 		"opencode_zen:\n  max_concurrency: 4\n  opencode_version: 2.2.6",
 		"sensenova:\n  max_concurrency: 2\n  base_url: https://token.sensenova.cn/v1",
+		"modelscope:\n  max_concurrency: 2\n  base_url: https://api-inference.modelscope.cn/v1\n  exclude_models: [Qwen/Qwen3.5-27B]",
 		"minimax_code:\n  max_concurrency: 2\n  region: global\n  exclude_models: [MiniMax-M2.7]",
 	}
 	for _, raw := range valid {
@@ -439,6 +440,11 @@ func TestConfigurationValidation(t *testing.T) {
 		"opencode_zen:\n  max_concurrency: 0",
 		"sensenova:\n  max_concurrency: 0",
 		"sensenova:\n  base_url: ftp://token.sensenova.cn/v1",
+		"modelscope:\n  max_concurrency: 0",
+		"modelscope:\n  base_url: ftp://api-inference.modelscope.cn/v1",
+		"modelscope:\n  exclude_models: [\"not a model\"]",
+		"modelscope:\n  exclude_models: [a/b/c]",
+		"disabled_models: [modelscope:not a model]",
 		"minimax_code:\n  max_concurrency: 0",
 		"minimax_code:\n  region: moon",
 		"minimax_code:\n  base_url: ftp://example.test",

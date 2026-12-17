@@ -140,6 +140,9 @@ SenseNova 公测免费服务通过 [platform.sensenova.cn/docs](https://platform
 ModelScope API-Inference 使用控制台创建的访问令牌。它属于 API Key provider，不是 OAuth
 provider，因此插件不会为它增加 OAuth 登录卡。
 
+ModelScope 的模型发现需要 **CPA v8.0.70 或更新版本**：更早的宿主只按插件的 OAuth
+`identifiers` 匹配 `model.for_auth` 与执行器绑定，因此 `modelscope` 凭证能加载但不会发布模型。
+
 在 CPA 的认证目录中添加凭证文件（例如 `auths/modelscope-team.json`）：
 
 ```json

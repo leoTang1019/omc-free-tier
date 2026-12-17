@@ -15,7 +15,7 @@ func TestProviderAndModelDisableConfigValidation(t *testing.T) {
 	resetPluginState()
 	t.Cleanup(func() { _ = configure(nil) })
 
-	raw := []byte("disabled_providers: [workbuddy-ai, workbuddyai, opencode-zen-free]\ndisabled_models: [sensenova:GLM-5.3, workbuddy:deepseek-v4.1-flash, sensenova:glm-5.3]\n")
+	raw := []byte("disabled_providers: [workbuddy-ai, workbuddyai, opencode-zen-free]\ndisabled_models: [sensenova:GLM-5.3, workbuddy:deepseek-v4.1-flash, sensenova:glm-5.3, modelscope:Qwen/Qwen3.5-27B]\n")
 	if err := configure(raw); err != nil {
 		t.Fatal(err)
 	}
@@ -23,13 +23,13 @@ func TestProviderAndModelDisableConfigValidation(t *testing.T) {
 	if len(cfg.DisabledProviders) != 2 || cfg.DisabledProviders[0] != siteWorkBuddyAI || cfg.DisabledProviders[1] != "opencode-zen-free" {
 		t.Fatalf("disabled providers = %#v", cfg.DisabledProviders)
 	}
-	if len(cfg.DisabledModels) != 2 || cfg.DisabledModels[0] != "sensenova:glm-5.3" || cfg.DisabledModels[1] != "workbuddy:deepseek-v4.1-flash" {
+	if len(cfg.DisabledModels) != 3 || cfg.DisabledModels[0] != "sensenova:glm-5.3" || cfg.DisabledModels[1] != "workbuddy:deepseek-v4.1-flash" || cfg.DisabledModels[2] != "modelscope:qwen/qwen3.5-27b" {
 		t.Fatalf("disabled models = %#v", cfg.DisabledModels)
 	}
 	if !providerDisabled(siteWorkBuddyAI) || !providerDisabled("opencode-zen-free") || providerDisabled(siteWorkBuddy) {
 		t.Fatal("providerDisabled did not reflect configuration")
 	}
-	if !modelConfigDisabled(senseNovaProvider, "glm-5.3") || !modelDisabled(siteWorkBuddy, "deepseek-v4.1-flash") || modelConfigDisabled(siteWorkBuddyAI, "deepseek-v4.1-flash") {
+	if !modelConfigDisabled(senseNovaProvider, "glm-5.3") || !modelDisabled(siteWorkBuddy, "deepseek-v4.1-flash") || modelConfigDisabled(siteWorkBuddyAI, "deepseek-v4.1-flash") || !modelConfigDisabled(modelScopeProvider, "qwen/qwen3.5-27b") {
 		t.Fatal("modelDisabled did not isolate provider scopes")
 	}
 
@@ -38,6 +38,8 @@ func TestProviderAndModelDisableConfigValidation(t *testing.T) {
 		"disabled_models: [glm-5.3]\n",
 		"disabled_models: [qoder:glm-5.3]\n",
 		"disabled_models: [sensenova:not a model]\n",
+		"disabled_models: [modelscope:not a model]\n",
+		"disabled_models: [modelscope:a/b/c]\n",
 	} {
 		if err := configure([]byte(bad)); err == nil {
 			t.Fatalf("invalid configuration accepted: %s", bad)
@@ -86,8 +88,9 @@ func TestDisabledWorkBuddyBuildIsIsolated(t *testing.T) {
 func TestDisabledModelsAreFilteredAndCatalogued(t *testing.T) {
 	resetPluginState()
 	resetSenseNovaTestState(t)
+	resetModelScopeTestState(t)
 	t.Cleanup(func() { _ = configure(nil) })
-	if err := configure([]byte("disabled_models: [sensenova:glm-5.3, workbuddy:glm-5.3, opencode-zen-free:big-pickle]\n")); err != nil {
+	if err := configure([]byte("disabled_models: [sensenova:glm-5.3, workbuddy:glm-5.3, modelscope:Qwen/Qwen3.5-27B, opencode-zen-free:big-pickle]\n")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -162,7 +165,7 @@ func TestDisabledModelsAreFilteredAndCatalogued(t *testing.T) {
 	if err := json.Unmarshal(resp.Body, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Providers) != 6 {
+	if len(catalog.Providers) != 7 {
 		t.Fatalf("catalog providers = %+v", catalog.Providers)
 	}
 	byID := map[string]consoleProviderModels{}
@@ -177,6 +180,15 @@ func TestDisabledModelsAreFilteredAndCatalogued(t *testing.T) {
 	}
 	if !providerModelDisabled(byID["opencode-zen-free"], "big-pickle") {
 		t.Fatal("OpenCode Zen catalog did not include disabled model")
+	}
+	if !providerModelDisabled(byID[modelScopeProvider], "qwen/qwen3.5-27b") {
+		t.Fatal("ModelScope catalog did not mark disabled model")
+	}
+	if providerModelDisabled(byID[modelScopeProvider], "zhipuai/glm-5.2") {
+		t.Fatal("ModelScope catalog disabled an unrelated model")
+	}
+	if byID[modelScopeProvider].Name != modelScopeDisplayName || len(byID[modelScopeProvider].Models) == 0 || !byID[modelScopeProvider].Enabled {
+		t.Fatalf("ModelScope catalog = %+v", byID[modelScopeProvider])
 	}
 	if len(byID[miniMaxCodeProvider].Models) == 0 || byID[miniMaxCodeProvider].Name != miniMaxCodeDisplayName {
 		t.Fatalf("MiniMax Code catalog = %+v", byID[miniMaxCodeProvider])
@@ -194,16 +206,34 @@ func TestDisabledModelsAreFilteredAndCatalogued(t *testing.T) {
 	}
 }
 
-func TestDisabledProvidersBlockSenseNovaAndOpenCodeZen(t *testing.T) {
+func TestDisabledProvidersBlockKeyedProvidersAndOpenCodeZen(t *testing.T) {
 	resetPluginState()
 	resetSenseNovaTestState(t)
+	resetModelScopeTestState(t)
 	t.Cleanup(func() { _ = configure(nil) })
-	if err := configure([]byte("disabled_providers: [sensenova, opencode-zen-free]\n")); err != nil {
+	if err := configure([]byte("disabled_providers: [sensenova, modelscope, opencode-zen-free]\n")); err != nil {
 		t.Fatal(err)
 	}
 	sender := &fakeSender{}
 	if models, err := senseNovaModelsForAuth(pluginapi.AuthModelRequest{StorageJSON: senseNovaTestCredential(t, "Nova")}, sender); err != nil || len(models.Models) != 0 || sender.count() != 0 {
 		t.Fatalf("disabled SenseNova models = %+v err=%v calls=%d", models.Models, err, sender.count())
+	}
+	if models, err := modelScopeModelsForAuth(pluginapi.AuthModelRequest{StorageJSON: modelScopeTestCredential("ModelScope")}, sender); err != nil || len(models.Models) != 0 || sender.count() != 0 {
+		t.Fatalf("disabled ModelScope models = %+v err=%v calls=%d", models.Models, err, sender.count())
+	}
+	if models := modelScopeStaticModels(); len(models.Models) != 0 {
+		t.Fatalf("disabled ModelScope static models = %+v", models.Models)
+	}
+	detail := pluginError(t, func() error {
+		_, err := prepareModelScopeRequest(pluginapi.ExecutorRequest{
+			Model:       "modelscope/zhipuai/glm-5.2",
+			Payload:     []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
+			StorageJSON: modelScopeTestCredential("ModelScope"),
+		}, sender)
+		return err
+	}())
+	if detail.Code != "unknown_model" || sender.count() != 0 {
+		t.Fatalf("disabled ModelScope execution = %+v calls=%d", detail, sender.count())
 	}
 	if models := openCodeZenStaticModels(); len(models.Models) != 0 {
 		t.Fatalf("disabled OpenCode Zen static models = %+v", models.Models)
@@ -211,7 +241,7 @@ func TestDisabledProvidersBlockSenseNovaAndOpenCodeZen(t *testing.T) {
 	if models, err := openCodeZenModelsForAuth(pluginapi.AuthModelRequest{StorageJSON: []byte(`{"type":"opencode-zen-free","access":"public"}`)}, sender); err != nil || len(models.Models) != 0 || sender.count() != 0 {
 		t.Fatalf("disabled OpenCode Zen models = %+v err=%v calls=%d", models.Models, err, sender.count())
 	}
-	detail := pluginError(t, openCodeZenDisabledModelError("big-pickle"))
+	detail = pluginError(t, openCodeZenDisabledModelError("big-pickle"))
 	if detail.Code != "unknown_model" {
 		t.Fatalf("disabled OpenCode Zen execution = %+v", detail)
 	}
@@ -230,7 +260,7 @@ func TestDisabledProvidersBlockSenseNovaAndOpenCodeZen(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, provider := range catalog.Providers {
-		if (provider.ID == senseNovaProvider || provider.ID == "opencode-zen-free") && provider.Enabled {
+		if (provider.ID == senseNovaProvider || provider.ID == modelScopeProvider || provider.ID == "opencode-zen-free") && provider.Enabled {
 			t.Fatalf("disabled provider %s reported enabled in catalog", provider.ID)
 		}
 	}
