@@ -405,8 +405,11 @@ international site (`https://account.minimax.io`). The plugin's account hosts ar
    `invalid_grant` asks for a new sign-in.
 4. Model discovery calls
    `GET <agent>/mavis/api/v1/models?region=cn|en&buildEnv=prod`, reads the
-   `providers[providerId=minimax].config` snapshot, filters media-only models, and
-   falls back to the built-in chat catalogue when discovery is unavailable.
+   `providers[providerId=minimax].config` snapshot, keeps every model the
+   service delivered except media-only ones and those the snapshot marks
+   `enabled: false`, and falls back to the built-in M Plan chat catalogue
+   (MiniMax M4, M3.1 Flash, M3, and DeepSeek V4.1 Flash) when discovery is
+   unavailable.
 5. Execution sends the translated request to
    `POST <agent>/mavis/api/v1/llm/v1/messages` with `Authorization: Bearer …`,
    the placeholder `x-api-key: sk-xxx`, `anthropic-version: 2023-06-01`,

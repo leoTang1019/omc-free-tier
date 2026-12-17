@@ -91,7 +91,8 @@ MiniMax Code 使用 OAuth 2.0 设备码 + PKCE 流程（`mcode-public`、scope
 - Refresh token 只能使用一次。同一凭证的并发刷新会合并为一次换取，进程内还会短期记住已
   消费的 refresh token，避免宿主旧快照再次消费导致账号失效。
 - 模型发现读取账号所属站点的 `GET /mavis/api/v1/models` 快照，遵循快照 TTL，过滤纯媒体
-  模型；发现失败时回退到内置聊天模型目录（MiniMax M4、M3.1 Flash、M3）。
+  模型；发现失败时回退到内置聊天模型目录（MiniMax M4、M3.1 Flash、M3、
+  DeepSeek V4.1 Flash）。
 - 对话通过 Anthropic Messages 网关 `POST /mavis/api/v1/llm/v1/messages` 执行，并携带
   MiniMax Code 需要的管理头（`Authorization: Bearer …`、`x-api-key: sk-xxx`、
   `X-Mavis-*`、`anthropic-version`）。执行器在 OpenAI 与 Anthropic 间双向转换，覆盖流式

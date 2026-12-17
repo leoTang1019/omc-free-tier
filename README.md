@@ -111,7 +111,7 @@ persist `"type": "minimax-code"` with `region` (`cn` or `global`) and
 - Model discovery reads the account's `GET /mavis/api/v1/models` snapshot from
   the region's `agent.minimax.*` gateway, honors the snapshot TTL, filters
   media-only models, and falls back to a shipped chat catalogue (MiniMax M4,
-  M3.1 Flash, M3) when discovery is unavailable.
+  M3.1 Flash, M3, DeepSeek V4.1 Flash) when discovery is unavailable.
 - Chat runs on the Anthropic Messages gateway at
   `POST /mavis/api/v1/llm/v1/messages` with MiniMax Code's managed headers
   (`Authorization: Bearer …`, `x-api-key: sk-xxx`, `X-Mavis-*`,

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "plugin_id": "omc-free-tier",
-  "plugin_version": "0.8.0",
+  "plugin_version": "0.8.1",
   "i18n": {
     "description": {
       "zh": "面向 Oh-My-CPA 与 CLIProxyAPI 的多厂商 AI 额度插件，集成 WorkBuddy 与 WorkBuddy AI OAuth、MiniMax Code 中国版/国际版 OAuth、SenseNova 公测免费 API 和 OpenCode Zen 免费模型。提供模型发现、OpenAI 兼容对话执行、标准化配额展示，以及支持多账号/多 Key、供应商与模型启停和 WorkBuddy 自动化的图形化管理控制台。可通过 CPA 原生面板安装；OMC 声明为可选增强。",

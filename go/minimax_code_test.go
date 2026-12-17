@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -423,8 +424,50 @@ func TestMiniMaxCodeModelsDiscoveryUsesOfficialSnapshot(t *testing.T) {
 	if target != "https://agent.minimax.io/mavis/api/v1/models?region=en&buildEnv=prod" {
 		t.Fatalf("global model URL = %s", target)
 	}
-	if len(globalResp.Models) == 0 || globalResp.Models[0].ID != "minimax-code/minimax-m4" {
+	if len(globalResp.Models) != 4 || globalResp.Models[0].ID != "minimax-code/minimax-m4" {
 		t.Fatalf("global fallback models = %+v", globalResp.Models)
+	}
+	fallbackIDs := make([]string, 0, len(globalResp.Models))
+	for _, model := range globalResp.Models {
+		fallbackIDs = append(fallbackIDs, model.ID)
+	}
+	wantFallbackIDs := []string{
+		"minimax-code/minimax-m4",
+		"minimax-code/minimax-m3.1-flash",
+		"minimax-code/minimax-m3",
+		"minimax-code/deepseek-flash",
+	}
+	for _, want := range wantFallbackIDs {
+		if !slices.Contains(fallbackIDs, want) {
+			t.Fatalf("fallback missing %s in %+v", want, fallbackIDs)
+		}
+	}
+}
+
+func TestMiniMaxCodeModelsDiscoveryKeepsServedModelsAndSkipsDisabled(t *testing.T) {
+	resetPluginState()
+	t.Cleanup(func() { _ = configure(nil) })
+	// The snapshot's whitelist is not a model filter: MiniMax Code keeps every
+	// model the service delivered and only skips the ones disabled for it.
+	body := `{"version":"v1","ttlSeconds":60,"providers":[{"providerId":"minimax","config":{"model_order":["MiniMax-M4"],` +
+		`"whitelist":["MiniMax-M4"],"models":{` +
+		`"MiniMax-M4":{"name":"M4","modalities":{"input":["text"],"output":["text"]}},` +
+		`"DeepSeek-Flash":{"name":"DeepSeek V4.1 Flash","modalities":{"input":["text","image"],"output":["text"]}},` +
+		`"MiniMax-M3":{"name":"M3","enabled":false,"modalities":{"input":["text"],"output":["text"]}}}}}]}`
+	sender := &fakeSender{reply: func(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
+		return jsonReply(200, body), nil
+	}}
+	resp, err := miniMaxCodeModelsForAuth(pluginapi.AuthModelRequest{StorageJSON: miniMaxCodeTestCredential("cn")}, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, 0, len(resp.Models))
+	for _, model := range resp.Models {
+		ids = append(ids, model.ID)
+	}
+	want := []string{"minimax-code/minimax-m4", "minimax-code/deepseek-flash"}
+	if !slices.Equal(ids, want) {
+		t.Fatalf("models = %+v, want %+v", ids, want)
 	}
 }
 

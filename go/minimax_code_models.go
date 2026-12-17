@@ -39,7 +39,8 @@ var miniMaxCodeEfforts = []string{"low", "medium", "high", "xhigh", "max"}
 
 // miniMaxCodeFallbackCatalogue is used until the account's own live model
 // config is available. Model limits and effort ladders follow MiniMax Code's
-// published model config.
+// published model config; the catalogue lists the language models M Plan
+// serves, the official ones and the third-party DeepSeek V4.1 Flash.
 var miniMaxCodeFallbackCatalogue = []miniMaxCodeModel{
 	{
 		Key: "MiniMax-M4", Name: "M4",
@@ -61,6 +62,13 @@ var miniMaxCodeFallbackCatalogue = []miniMaxCodeModel{
 		Context:     512_000, Output: 128_000,
 		Inputs: []string{"text", "image", "video"}, Reasoning: true,
 		ZeroAllowed: true,
+	},
+	{
+		Key: "DeepSeek-Flash", Name: "DeepSeek V4.1 Flash",
+		Description: "DeepSeek V4.1 Flash; third-party model with switchable thinking.",
+		Context:     1_000_000, Output: 384_000,
+		Inputs: []string{"text", "image"}, Reasoning: true, DefaultEffort: "high",
+		Efforts: append([]string(nil), miniMaxCodeEfforts...), ZeroAllowed: true,
 	},
 }
 
@@ -112,6 +120,11 @@ func miniMaxCodeStringSlice(value any) []string {
 func parseMiniMaxCodeModelObject(key string, raw json.RawMessage) (miniMaxCodeModel, bool) {
 	var doc map[string]any
 	if json.Unmarshal(raw, &doc) != nil || doc == nil {
+		return miniMaxCodeModel{}, false
+	}
+	// The snapshot disables a model with "enabled": false; MiniMax Code keeps
+	// such a model configured but never offers it.
+	if enabled, ok := miniMaxCodeAsBool(doc["enabled"]); ok && !enabled {
 		return miniMaxCodeModel{}, false
 	}
 	id := firstNonEmpty(strings.TrimSpace(key), miniMaxCodeFirstString(doc, "id", "model", "model_name", "name"))
@@ -240,7 +253,7 @@ func miniMaxCodeDedupeModels(models []miniMaxCodeModel) []miniMaxCodeModel {
 	return out
 }
 
-func parseMiniMaxCodeModelCollection(raw json.RawMessage, order []string, whitelist map[string]struct{}) ([]miniMaxCodeModel, bool) {
+func parseMiniMaxCodeModelCollection(raw json.RawMessage, order []string) ([]miniMaxCodeModel, bool) {
 	var byID map[string]json.RawMessage
 	if json.Unmarshal(raw, &byID) == nil && byID != nil {
 		keys := make([]string, 0, len(byID))
@@ -262,11 +275,6 @@ func parseMiniMaxCodeModelCollection(raw json.RawMessage, order []string, whitel
 		keys = append(keys, rest...)
 		out := make([]miniMaxCodeModel, 0, len(keys))
 		for _, id := range keys {
-			if len(whitelist) > 0 {
-				if _, ok := whitelist[strings.ToLower(strings.TrimSpace(id))]; !ok {
-					continue
-				}
-			}
 			if model, ok := parseMiniMaxCodeModelObject(id, byID[id]); ok {
 				out = append(out, model)
 			}
@@ -274,16 +282,7 @@ func parseMiniMaxCodeModelCollection(raw json.RawMessage, order []string, whitel
 		return miniMaxCodeDedupeModels(out), true
 	}
 	if models, ok := parseMiniMaxCodeModelArray(raw); ok {
-		if len(whitelist) == 0 {
-			return models, true
-		}
-		out := make([]miniMaxCodeModel, 0, len(models))
-		for _, model := range models {
-			if _, ok := whitelist[strings.ToLower(model.Key)]; ok {
-				out = append(out, model)
-			}
-		}
-		return out, true
+		return models, true
 	}
 	return nil, false
 }
@@ -311,22 +310,11 @@ func parseMiniMaxCodeProviders(raw json.RawMessage) ([]miniMaxCodeModel, bool) {
 		if rawOrder, ok := config["model_order"]; ok {
 			_ = json.Unmarshal(rawOrder, &order)
 		}
-		whitelist := map[string]struct{}{}
-		if rawWhitelist, ok := config["whitelist"]; ok {
-			var values []string
-			if json.Unmarshal(rawWhitelist, &values) == nil {
-				for _, value := range values {
-					if id := strings.ToLower(strings.TrimSpace(value)); id != "" {
-						whitelist[id] = struct{}{}
-					}
-				}
-			}
-		}
 		collection, ok := config["models"]
 		if !ok {
 			continue
 		}
-		if models, ok := parseMiniMaxCodeModelCollection(collection, order, whitelist); ok {
+		if models, ok := parseMiniMaxCodeModelCollection(collection, order); ok {
 			out = append(out, models...)
 		}
 	}
@@ -355,7 +343,7 @@ func parseMiniMaxCodeModelsBody(body []byte) ([]miniMaxCodeModel, error) {
 				}
 			}
 			if modelsRaw, ok := data["models"]; ok {
-				if models, ok := parseMiniMaxCodeModelCollection(modelsRaw, nil, nil); ok {
+				if models, ok := parseMiniMaxCodeModelCollection(modelsRaw, nil); ok {
 					return models, nil
 				}
 			}
@@ -365,7 +353,7 @@ func parseMiniMaxCodeModelsBody(body []byte) ([]miniMaxCodeModel, error) {
 		}
 	}
 	if raw, ok := root["models"]; ok {
-		if models, ok := parseMiniMaxCodeModelCollection(raw, nil, nil); ok {
+		if models, ok := parseMiniMaxCodeModelCollection(raw, nil); ok {
 			return models, nil
 		}
 	}
