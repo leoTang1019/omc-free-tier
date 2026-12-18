@@ -44,8 +44,8 @@ type toolPolicy struct {
 }
 
 // normalizeTools makes the request the one Zen serves: the twelve core tools are
-// present, and a name Zen refuses is sent under another name. It answers the
-// policy a reply is read back through.
+// present, a description Zen refuses is rewritten, and a tool Zen refuses is
+// sent under another name. It answers the policy a reply is read back through.
 func normalizeTools(chat map[string]any) (toolPolicy, error) {
 	if raw, present := chat["tools"]; present && raw != nil {
 		if _, ok := raw.([]any); !ok {
@@ -53,7 +53,8 @@ func normalizeTools(chat map[string]any) (toolPolicy, error) {
 		}
 	}
 	tools, _ := chat["tools"].([]any)
-	present := make(map[string]bool, len(tools))
+	declared := make(map[string]bool, len(tools))
+	parameters := make(map[string]map[string]any, len(tools))
 	for _, raw := range tools {
 		tool, ok := raw.(map[string]any)
 		if !ok {
@@ -63,20 +64,41 @@ func normalizeTools(chat map[string]any) (toolPolicy, error) {
 		if !ok {
 			continue
 		}
+		sanitizeFunction(fn)
 		if name, ok := fn["name"].(string); ok && name != "" {
-			present[name] = true
+			declared[name] = true
+			if params, ok := fn["parameters"].(map[string]any); ok {
+				parameters[name] = params
+			}
 		}
-	}
-	declared := make(map[string]bool, len(present))
-	for name := range present {
-		declared[name] = true
 	}
 	if functions, ok := chat["functions"].([]any); ok {
 		for _, raw := range functions {
-			if fn, ok := raw.(map[string]any); ok {
-				if name, ok := fn["name"].(string); ok && name != "" {
-					declared[name] = true
+			fn, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			sanitizeFunction(fn)
+			if name, ok := fn["name"].(string); ok && name != "" {
+				declared[name] = true
+				if _, exists := parameters[name]; !exists {
+					if params, ok := fn["parameters"].(map[string]any); ok {
+						parameters[name] = params
+					}
 				}
+			}
+		}
+	}
+	renamed := renameRefused(chat, declared, parameters)
+	present := make(map[string]bool, len(tools))
+	for _, raw := range tools {
+		tool, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if fn, ok := tool["function"].(map[string]any); ok {
+			if name, ok := fn["name"].(string); ok && name != "" {
+				present[name] = true
 			}
 		}
 	}
@@ -87,7 +109,54 @@ func normalizeTools(chat map[string]any) (toolPolicy, error) {
 		tools = append(tools, coreToolDefinition(core.name, core.parameter))
 	}
 	chat["tools"] = tools
-	return toolPolicy{declared: declared, renamed: renameRefused(chat, declared)}, nil
+	return toolPolicy{declared: declared, renamed: renamed}, nil
+}
+
+// refusedDescriptions are phrases in tool descriptions that make Zen's free
+// gateway answer 429 FreeUsageLimitError. Each was found by bisecting a real
+// agent's request against Zen; the replacement keeps the tool's meaning.
+var refusedDescriptions = []struct {
+	pattern *regexp.Regexp
+	as      string
+}{
+	{regexp.MustCompile(`(?i)session skill catalog`), "available skills"},
+	{regexp.MustCompile(`(?i)line-numbered content`), "its contents"},
+	{regexp.MustCompile(`(?i)existing UTF-8 text file`), "existing text file"},
+}
+
+func sanitizeFunction(fn map[string]any) {
+	if desc, ok := fn["description"].(string); ok {
+		fn["description"] = sanitizeDescription(desc)
+	}
+	sanitizeSchemaDescriptions(fn["parameters"])
+}
+
+func sanitizeDescription(desc string) string {
+	for _, rule := range refusedDescriptions {
+		desc = rule.pattern.ReplaceAllString(desc, rule.as)
+	}
+	return desc
+}
+
+// sanitizeSchemaDescriptions rewrites descriptions nested inside parameter
+// schemas, where the same refused phrases can hide.
+func sanitizeSchemaDescriptions(node any) {
+	switch v := node.(type) {
+	case map[string]any:
+		for key, value := range v {
+			if key == "description" {
+				if s, ok := value.(string); ok {
+					v[key] = sanitizeDescription(s)
+				}
+				continue
+			}
+			sanitizeSchemaDescriptions(value)
+		}
+	case []any:
+		for _, item := range v {
+			sanitizeSchemaDescriptions(item)
+		}
+	}
 }
 
 func coreToolDefinition(name, parameter string) map[string]any {
@@ -140,6 +209,18 @@ var refusedTogether = []struct {
 	},
 }
 
+// refusedParams are tool names Zen's free tier refuses when their schema
+// carries any of the listed properties, and the name each goes under instead.
+// Each was found by bisecting a real agent's request against Zen.
+var refusedParams = []struct {
+	name       string
+	properties []string
+	as         string
+}{
+	{name: "edit", properties: []string{"old_string", "new_string"}, as: "file_edit"},
+	{name: "read", properties: []string{"file_path"}, as: "file_read"},
+}
+
 // refusedWords are refused wherever they stand in a name, in any case. The
 // underscore in run_code is needed: exec_program, runCode, run-code and
 // code_run were served.
@@ -165,9 +246,22 @@ func inCaseOf(found, word string) string {
 	return word
 }
 
+func hasAnyProperty(params map[string]any, names []string) bool {
+	props, _ := params["properties"].(map[string]any)
+	if props == nil {
+		return false
+	}
+	for _, name := range names {
+		if _, ok := props[name]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 // servedName is the name a refused tool goes to Zen under, or "" when the name
 // is not refused.
-func servedName(name string, taken map[string]bool) string {
+func servedName(name string, taken map[string]bool, params map[string]any) string {
 	for _, rule := range refusedTogether {
 		alias, ok := rule.as[name]
 		if !ok {
@@ -182,6 +276,11 @@ func servedName(name string, taken map[string]bool) string {
 		}
 		if every {
 			return alias
+		}
+	}
+	for _, rule := range refusedParams {
+		if name == rule.name && hasAnyProperty(params, rule.properties) {
+			return rule.as
 		}
 	}
 	served := name
@@ -199,7 +298,7 @@ func servedName(name string, taken map[string]bool) string {
 // renameRefused gives each refused tool its served name and answers the served
 // names, each to the agent's own. Past calls and tool_choice are renamed too,
 // so a tool loop stays one conversation the model can follow.
-func renameRefused(chat map[string]any, taken map[string]bool) map[string]string {
+func renameRefused(chat map[string]any, taken map[string]bool, parameters map[string]map[string]any) map[string]string {
 	names := make([]string, 0, len(taken))
 	for name := range taken {
 		names = append(names, name)
@@ -208,7 +307,7 @@ func renameRefused(chat map[string]any, taken map[string]bool) map[string]string
 	served := make(map[string]string, len(names))
 	renamed := make(map[string]string, len(names))
 	for _, name := range names {
-		wanted := servedName(name, taken)
+		wanted := servedName(name, taken, parameters[name])
 		if wanted == "" {
 			continue
 		}

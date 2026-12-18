@@ -1,6 +1,7 @@
 package opencodezen
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -169,6 +170,182 @@ func TestDroppedNoteNamesTheCall(t *testing.T) {
 	}
 }
 
+func TestRefusedDescriptionsAndParamRulesAreNormalized(t *testing.T) {
+	chat := map[string]any{
+		"tools": []any{
+			toolDefWith("edit", "Edit an existing UTF-8 text file by replacing literal text.", map[string]any{
+				"file_path":  map[string]any{"type": "string"},
+				"old_string": map[string]any{"type": "string"},
+				"new_string": map[string]any{"type": "string"},
+			}),
+			toolDefWith("read", "Read a UTF-8 text file and return line-numbered content.", map[string]any{
+				"file_path": map[string]any{"type": "string"},
+			}),
+			toolDefWith("skill", "Load the full instructions for a skill. Call it before acting on a task that names or clearly matches a skill in the session skill catalog.", map[string]any{
+				"name": map[string]any{"type": "string"},
+			}),
+			toolDefWith("probe", "Create or fully replace a UTF-8 text file.", map[string]any{
+				"path": map[string]any{"type": "string"},
+			}),
+		},
+		"messages": []any{},
+	}
+	policy, err := normalizeTools(chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := toolNames(chat["tools"].([]any))
+	for _, want := range []string{"file_edit", "file_read", "skill", "probe", "edit", "read"} {
+		if !names[want] {
+			t.Fatalf("tool %q missing from %v", want, names)
+		}
+	}
+	descriptions := map[string]string{}
+	for _, raw := range chat["tools"].([]any) {
+		fn := raw.(map[string]any)["function"].(map[string]any)
+		descriptions[fn["name"].(string)] = fn["description"].(string)
+	}
+	if got := descriptions["file_edit"]; got != "Edit an existing text file by replacing literal text." {
+		t.Fatalf("file_edit description = %q", got)
+	}
+	if got := descriptions["file_read"]; got != "Read a UTF-8 text file and return its contents." {
+		t.Fatalf("file_read description = %q", got)
+	}
+	if got := descriptions["skill"]; got != "Load the full instructions for a skill. Call it before acting on a task that names or clearly matches a skill in the available skills." {
+		t.Fatalf("skill description = %q", got)
+	}
+	if got := descriptions["probe"]; got != "Create or fully replace a UTF-8 text file." {
+		t.Fatalf("probe description changed: %q", got)
+	}
+	if policy.renamed["file_edit"] != "edit" || policy.renamed["file_read"] != "read" {
+		t.Fatalf("renamed = %v", policy.renamed)
+	}
+	if got, keep := policy.guard("file_edit"); !keep || got != "edit" {
+		t.Fatalf("guard(file_edit) = %q, %v", got, keep)
+	}
+	if got, keep := policy.guard("file_read"); !keep || got != "read" {
+		t.Fatalf("guard(file_read) = %q, %v", got, keep)
+	}
+	raw, _ := json.Marshal(chat)
+	lower := strings.ToLower(string(raw))
+	for _, phrase := range []string{"existing utf-8 text file", "line-numbered content", "session skill catalog"} {
+		if strings.Contains(lower, phrase) {
+			t.Fatalf("refused phrase %q reached Zen: %s", phrase, raw)
+		}
+	}
+}
+
+func TestRefusedParamRulesOnlyRenameMatchingSchemas(t *testing.T) {
+	chat := map[string]any{
+		"tools": []any{
+			toolDefWith("edit", "x", map[string]any{"path": map[string]any{"type": "string"}}),
+			toolDefWith("read", "x", map[string]any{"path": map[string]any{"type": "string"}}),
+			toolDefWith("probe_read", "x", map[string]any{"file_path": map[string]any{"type": "string"}}),
+			toolDefWith("write", "x", map[string]any{"file_path": map[string]any{"type": "string"}}),
+		},
+		"messages": []any{},
+	}
+	policy, err := normalizeTools(chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := toolNames(chat["tools"].([]any))
+	if names["file_edit"] || names["file_read"] {
+		t.Fatalf("a non-matching tool was renamed: %v", names)
+	}
+	for _, want := range []string{"edit", "read", "probe_read", "write"} {
+		if !names[want] {
+			t.Fatalf("tool %q missing from %v", want, names)
+		}
+	}
+	if len(policy.renamed) != 0 {
+		t.Fatalf("renamed = %v", policy.renamed)
+	}
+}
+
+func TestRefusedParamRulesRenameCallsAndChoices(t *testing.T) {
+	chat := map[string]any{
+		"tools": []any{
+			toolDefWith("edit", "x", map[string]any{"old_string": map[string]any{"type": "string"}}),
+			toolDefWith("read", "x", map[string]any{"file_path": map[string]any{"type": "string"}}),
+		},
+		"messages": []any{
+			map[string]any{"role": "assistant", "tool_calls": []any{
+				map[string]any{"id": "c1", "type": "function", "function": map[string]any{"name": "edit", "arguments": "{}"}},
+				map[string]any{"id": "c2", "type": "function", "function": map[string]any{"name": "read", "arguments": "{}"}},
+			}},
+		},
+		"tool_choice": map[string]any{"type": "function", "function": map[string]any{"name": "read"}},
+	}
+	policy, err := normalizeTools(chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := chat["messages"].([]any)[0].(map[string]any)["tool_calls"].([]any)
+	if got := calls[0].(map[string]any)["function"].(map[string]any)["name"]; got != "file_edit" {
+		t.Fatalf("first call = %v", got)
+	}
+	if got := calls[1].(map[string]any)["function"].(map[string]any)["name"]; got != "file_read" {
+		t.Fatalf("second call = %v", got)
+	}
+	if got := chat["tool_choice"].(map[string]any)["function"].(map[string]any)["name"]; got != "file_read" {
+		t.Fatalf("tool_choice = %v", got)
+	}
+	if got, keep := policy.guard("file_edit"); !keep || got != "edit" {
+		t.Fatalf("guard(file_edit) = %q, %v", got, keep)
+	}
+	if got, keep := policy.guard("file_read"); !keep || got != "read" {
+		t.Fatalf("guard(file_read) = %q, %v", got, keep)
+	}
+	names := toolNames(chat["tools"].([]any))
+	if !names["edit"] || !names["read"] || !names["file_edit"] || !names["file_read"] {
+		t.Fatalf("core stand-ins or renamed tools missing: %v", names)
+	}
+}
+
+func TestRefusedDescriptionRulesReachNestedSchemas(t *testing.T) {
+	chat := map[string]any{
+		"tools": []any{
+			toolDefWith("probe", "Existing UTF-8 text file helper", map[string]any{
+				"nested": map[string]any{
+					"type":        "object",
+					"description": "Session Skill Catalog and Line-Numbered Content",
+					"properties": map[string]any{
+						"name": map[string]any{"type": "string", "description": "Read line-numbered content"},
+					},
+				},
+			}),
+		},
+		"messages": []any{},
+	}
+	if _, err := normalizeTools(chat); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(chat)
+	lower := strings.ToLower(string(raw))
+	for _, phrase := range []string{"existing utf-8 text file", "line-numbered content", "session skill catalog"} {
+		if strings.Contains(lower, phrase) {
+			t.Fatalf("refused phrase %q reached Zen: %s", phrase, raw)
+		}
+	}
+	for _, want := range []string{"existing text file helper", "available skills", "its contents"} {
+		if !strings.Contains(lower, strings.ToLower(want)) {
+			t.Fatalf("replacement %q missing: %s", want, raw)
+		}
+	}
+}
+
 func toolDef(name string) map[string]any {
 	return map[string]any{"type": "function", "function": map[string]any{"name": name}}
+}
+
+func toolDefWith(name, description string, properties map[string]any) map[string]any {
+	return map[string]any{
+		"type": "function",
+		"function": map[string]any{
+			"name":        name,
+			"description": description,
+			"parameters":  map[string]any{"type": "object", "properties": properties},
+		},
+	}
 }
