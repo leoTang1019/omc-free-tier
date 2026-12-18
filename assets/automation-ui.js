@@ -3,6 +3,7 @@
 
   var MGMT = "/v0/management/plugins/omc-free-tier/automation";
   var MODELS_PATH = "/v0/management/plugins/omc-free-tier/models";
+  var MODELS_TEST_PATH = "/v0/management/plugins/omc-free-tier/models/test";
   var SENSENOVA_ACCOUNTS_PATH = "/v0/management/plugins/omc-free-tier/sensenova/accounts";
   var MODELSCOPE_ACCOUNTS_PATH = "/v0/management/plugins/omc-free-tier/modelscope/accounts";
   var CREDENTIALS_PATH = "/v8/management/credentials";
@@ -109,6 +110,7 @@
     providerTab: "credentials",
     automationTab: "schedule",
     theme: "system",
+    connError: "",
     signedOut: false,
     cfg: null,
     autoCfg: null,
@@ -120,11 +122,21 @@
     settingsDraft: null,
     settingsDirty: false,
     modelDraft: null,
-    modelDirty: false,
     accountFilter: "all",
     modelFilter: "all",
     modelSearch: "",
-    modelOnlyDisabled: false,
+    modelStatus: "all",
+    modelCapabilities: { reasoning: false, images: false },
+    modelContext: "any",
+    modelDisabledReason: "any",
+    modelTestFilter: "all",
+    modelAdvancedOpen: false,
+    modelSelected: [],
+    modelTesting: false,
+    modelTestStopRequested: false,
+    modelTestResults: {},
+    modelTestRun: null,
+    modelUndo: null,
     runResultFilter: "all",
     busy: false,
     running: false,
@@ -187,7 +199,7 @@
   function trim(value) { return String(value === undefined || value === null ? "" : value).trim(); }
   function lower(value) { return trim(value).toLowerCase(); }
 
-  // ---- management key reuse -------------------------------------------------
+  // ---- management key reuse ------------------------------------------------
 
   function xorDecode(payload, keyText) {
     var key = new TextEncoder().encode(keyText);
@@ -287,7 +299,7 @@
   async function mgmtFetch(path, options) {
     var opts = options || {};
     var key = activeKey();
-    if (!key) throw new AuthError("missing management key", 401);
+    if (!key) throw new AuthError("缺少 CPA 管理密钥", 401);
     var headers = { "Accept": "application/json" };
     if (opts.body !== undefined) headers["Content-Type"] = "application/json";
     headers["Authorization"] = "Bearer " + key;
@@ -303,7 +315,7 @@
     } catch (e) {
       throw new Error("无法连接 CPA 管理接口");
     }
-    if (resp.status === 401 || resp.status === 403) throw new AuthError("管理密钥无效或缺失（HTTP " + resp.status + "）", resp.status);
+    if (resp.status === 401 || resp.status === 403) throw new AuthError("CPA 管理接口未授权（HTTP " + resp.status + "）", resp.status);
     var text = await resp.text();
     var data = null;
     if (text) { try { data = JSON.parse(text); } catch (e) { data = null; } }
@@ -354,6 +366,31 @@
         if (node.parentNode) node.parentNode.removeChild(node);
       }, 180);
     }, 4200);
+  }
+
+  function showActionToast(kind, text, actionLabel, onAction, duration) {
+    var region = $("toastRegion");
+    if (!region) return;
+    var node = el("div", { class: "toast has-action " + (kind || "ok"), role: "status" });
+    node.appendChild(el("span", { class: "toast-copy", text: text }));
+    var action = el("button", { class: "toast-action", type: "button", text: actionLabel });
+    var timer = null;
+    function dismiss() {
+      if (timer) clearTimeout(timer);
+      if (node.parentNode) node.parentNode.removeChild(node);
+    }
+    action.addEventListener("click", function () {
+      dismiss();
+      if (onAction) onAction();
+    });
+    node.appendChild(action);
+    region.appendChild(node);
+    timer = setTimeout(function () {
+      node.classList.add("leaving");
+      setTimeout(function () {
+        if (node.parentNode) node.parentNode.removeChild(node);
+      }, 180);
+    }, duration || 9000);
   }
 
   function confirmAction(title, message, confirmLabel) {
@@ -679,11 +716,10 @@
         aistudio2api: getExcludeList(cfg, "aistudio2api")
       }
     };
-    state.modelDirty = false;
   }
 
   function hasDirtyState() {
-    return state.dirty || state.settingsDirty || state.modelDirty;
+    return state.dirty || state.settingsDirty;
   }
 
   // ---- data loading --------------------------------------------------------
@@ -729,8 +765,11 @@
   async function loadAll(options) {
     var opts = options || {};
     var silent = !!opts.silent;
-    if (!activeKey()) { showGate(); return false; }
     if (silent && hasDirtyState()) return false;
+    if (!activeKey()) {
+      if (!silent) showGate();
+      return false;
+    }
     if (!silent) setBusy(true);
     var seq = ++state.requestSeq;
     try {
@@ -751,8 +790,10 @@
 
       if (!state.dirty) initDraft();
       if (!state.settingsDirty) initSettingsDraft();
-      if (!state.modelDirty) initModelDraft();
+      initModelDraft();
       state.lastUpdated = new Date();
+      state.connError = "";
+      state.signedOut = false;
       showContent();
       renderAll();
       return true;
@@ -797,8 +838,6 @@
       if (card) card.className = "connection-card";
       pill.textContent = "需要管理密钥";
     }
-    var runBtn = $("btnRunAll");
-    if (runBtn) runBtn.disabled = true;
     if (message) showBanner("err", message, 8000);
   }
 
@@ -811,6 +850,7 @@
 
   function handleAuthLost(message) {
     state.requestSeq++;
+    state.connError = message || "管理接口未授权";
     state.signedOut = true;
     state.key = "";
     state.data = null;
@@ -818,13 +858,18 @@
     state.modelCatalog = [];
     state.dirty = false;
     state.settingsDirty = false;
-    state.modelDirty = false;
     state.draft = null;
     state.settingsDraft = null;
     state.modelDraft = null;
+    state.modelSelected = [];
+    state.modelTestResults = {};
+    state.modelTestRun = null;
+    state.modelUndo = null;
+    state.modelTesting = false;
+    state.modelTestStopRequested = false;
     cancelOAuthFlow(true);
     forgetSessionKey();
-    showGate(message || "管理密钥无效或已失效，请重新输入");
+    showGate((message || "CPA 管理接口未授权") + "。请在管理面板勾选“记住密码”后重新打开本页，或在下方输入有效管理密钥。");
   }
 
   // ---- themes and routing --------------------------------------------------
@@ -870,8 +915,49 @@
     return PROVIDER_ORDER.indexOf(id) >= 0;
   }
 
+  function parseModelRouteQuery(query) {
+    var params = {};
+    try {
+      new URLSearchParams(query || "").forEach(function (value, key) { params[key] = value; });
+    } catch (e) { /* ignore malformed query */ }
+    var status = params.status === "enabled" || params.status === "disabled" ? params.status : "all";
+    var context = params.ctx === "32k" || params.ctx === "128k" || params.ctx === "256k" || params.ctx === "unknown" ? params.ctx : "any";
+    var reason = params.reason === "manual" || params.reason === "exclude" || params.reason === "both" ? params.reason : "any";
+    var testFilter = params.test === "passed" || params.test === "unavailable" || params.test === "failed" || params.test === "untested" ? params.test : "all";
+    var caps = String(params.caps || "").split(",").map(function (value) { return lower(value.trim()); });
+    return {
+      status: status,
+      capabilities: { reasoning: caps.indexOf("reasoning") >= 0, images: caps.indexOf("image") >= 0 || caps.indexOf("images") >= 0 },
+      context: context,
+      disabledReason: reason,
+      testFilter: testFilter,
+      search: String(params.q || "")
+    };
+  }
+
+  function modelRouteQuery(route) {
+    var parts = [];
+    if (route.status && route.status !== "all") parts.push("status=" + encodeURIComponent(route.status));
+    var caps = [];
+    if (route.capabilities && route.capabilities.reasoning) caps.push("reasoning");
+    if (route.capabilities && route.capabilities.images) caps.push("image");
+    if (caps.length) parts.push("caps=" + encodeURIComponent(caps.join(",")));
+    if (route.context && route.context !== "any") parts.push("ctx=" + encodeURIComponent(route.context));
+    if (route.disabledReason && route.disabledReason !== "any") parts.push("reason=" + encodeURIComponent(route.disabledReason));
+    if (route.testFilter && route.testFilter !== "all") parts.push("test=" + encodeURIComponent(route.testFilter));
+    var search = String(route.search || "").trim();
+    if (search) parts.push("q=" + encodeURIComponent(search));
+    return parts.join("&");
+  }
+
   function parseHash(raw) {
     var text = String(raw || "").replace(/^#/, "").replace(/^\/+/, "");
+    var query = "";
+    var queryAt = text.indexOf("?");
+    if (queryAt >= 0) {
+      query = text.slice(queryAt + 1);
+      text = text.slice(0, queryAt);
+    }
     var parts = text.split("/").filter(Boolean).map(function (part) {
       try { return decodeURIComponent(part); } catch (e) { return part; }
     });
@@ -885,7 +971,10 @@
       return { view: view, provider: provider, providerTab: providerTab };
     }
     if (view === "models") {
-      return { view: view, provider: validProvider(parts[1]) ? parts[1] : "all" };
+      var filters = parseModelRouteQuery(query);
+      filters.view = view;
+      filters.provider = validProvider(parts[1]) ? parts[1] : "all";
+      return filters;
     }
     if (view === "automation") {
       return { view: view, automationTab: AUTOMATION_TABS[parts[1]] ? parts[1] : "schedule" };
@@ -893,12 +982,25 @@
     return { view: view };
   }
 
+  function modelRouteFromState() {
+    return {
+      view: "models",
+      provider: state.modelFilter,
+      status: state.modelStatus,
+      capabilities: { reasoning: !!state.modelCapabilities.reasoning, images: !!state.modelCapabilities.images },
+      context: state.modelContext,
+      disabledReason: state.modelDisabledReason,
+      testFilter: state.modelTestFilter,
+      search: state.modelSearch
+    };
+  }
+
   function routeFromState() {
     if (state.activeView === "providers") {
       return { view: "providers", provider: state.selectedProvider, providerTab: state.providerTab };
     }
     if (state.activeView === "models") {
-      return { view: "models", provider: state.modelFilter };
+      return modelRouteFromState();
     }
     if (state.activeView === "automation") {
       return { view: "automation", automationTab: state.automationTab };
@@ -911,7 +1013,9 @@
       return "#/providers/" + route.provider + "/" + (route.providerTab || "credentials");
     }
     if (route.view === "models") {
-      return route.provider && route.provider !== "all" ? "#/models/" + route.provider : "#/models";
+      var base = route.provider && route.provider !== "all" ? "#/models/" + route.provider : "#/models";
+      var query = modelRouteQuery(route);
+      return query ? base + "?" + query : base;
     }
     if (route.view === "automation") {
       return "#/automation/" + (route.automationTab || "schedule");
@@ -956,20 +1060,29 @@
   function applyRoute(route) {
     var next = route || { view: "overview" };
     var previousProvider = state.selectedProvider;
-    var before = [state.activeView, state.selectedProvider, state.providerTab, state.modelFilter, state.automationTab].join("|");
+    var before = [state.activeView, state.selectedProvider, state.providerTab, state.modelFilter, state.modelStatus, state.modelCapabilities.reasoning, state.modelCapabilities.images, state.modelContext, state.modelDisabledReason, state.modelTestFilter, state.modelSearch, state.automationTab].join("|");
     state.activeView = VIEW_NAMES[next.view] ? next.view : "overview";
     if (state.activeView === "providers") {
       state.selectedProvider = validProvider(next.provider) ? next.provider : "workbuddy";
       state.providerTab = PROVIDER_TABS[next.providerTab] ? next.providerTab : "credentials";
     } else if (state.activeView === "models") {
       state.modelFilter = validProvider(next.provider) ? next.provider : "all";
+      state.modelStatus = next.status === "enabled" || next.status === "disabled" ? next.status : "all";
+      state.modelCapabilities = {
+        reasoning: !!(next.capabilities && next.capabilities.reasoning),
+        images: !!(next.capabilities && next.capabilities.images)
+      };
+      state.modelContext = next.context === "32k" || next.context === "128k" || next.context === "256k" || next.context === "unknown" ? next.context : "any";
+      state.modelDisabledReason = next.disabledReason === "manual" || next.disabledReason === "exclude" || next.disabledReason === "both" ? next.disabledReason : "any";
+      state.modelTestFilter = next.testFilter === "passed" || next.testFilter === "unavailable" || next.testFilter === "failed" || next.testFilter === "untested" ? next.testFilter : "all";
+      state.modelSearch = String(next.search || "");
     } else if (state.activeView === "automation") {
       state.automationTab = AUTOMATION_TABS[next.automationTab] ? next.automationTab : "schedule";
     }
     if (previousProvider !== state.selectedProvider) resetCredentialForms();
     syncRouteUI();
     renderAll();
-    var after = [state.activeView, state.selectedProvider, state.providerTab, state.modelFilter, state.automationTab].join("|");
+    var after = [state.activeView, state.selectedProvider, state.providerTab, state.modelFilter, state.modelStatus, state.modelCapabilities.reasoning, state.modelCapabilities.images, state.modelContext, state.modelDisabledReason, state.modelTestFilter, state.modelSearch, state.automationTab].join("|");
     if (before !== after && state.cfg) window.scrollTo(0, 0);
   }
 
@@ -987,9 +1100,13 @@
     location.hash = hash;
   }
 
+  function syncModelRoute() {
+    try { history.replaceState(null, "", hashForRoute(routeFromState())); } catch (e) { /* ignore */ }
+  }
+
   function navigateView(view) {
     if (view === "providers") navigateRoute({ view: "providers", provider: state.selectedProvider, providerTab: state.providerTab });
-    else if (view === "models") navigateRoute({ view: "models", provider: state.modelFilter });
+    else if (view === "models") navigateRoute(modelRouteFromState());
     else if (view === "automation") navigateRoute({ view: "automation", automationTab: state.automationTab });
     else navigateRoute({ view: "overview" });
   }
@@ -1023,6 +1140,11 @@
     var pill = $("masterPill");
     if (!pill) return;
     var card = pill.closest ? pill.closest(".connection-card") : null;
+    if (state.connError) {
+      if (card) card.className = "connection-card off";
+      pill.textContent = "未连接";
+      return;
+    }
     if (!state.cfg) {
       if (card) card.className = "connection-card";
       pill.textContent = "正在读取";
@@ -1288,13 +1410,12 @@
     var models = providerCatalog(id).models || [];
     var enabledModels = models.filter(function (model) { return !modelDisabledInCfg(id, model.id); }).length;
 
-    ["btnAddWorkbuddy", "btnAddWorkbuddyAI", "btnAddZen", "btnAddMiniMax", "btnAddMiniMaxGlobal", "btnAddAIStudio", "btnShowSenseForm", "btnShowModelScopeForm"].forEach(function (buttonId) {
+    ["btnAddWorkbuddy", "btnAddWorkbuddyAI", "btnAddMiniMax", "btnAddMiniMaxGlobal", "btnAddAIStudio", "btnShowSenseForm", "btnShowModelScopeForm"].forEach(function (buttonId) {
       var btn = $(buttonId);
       if (btn) btn.hidden = true;
     });
     if (id === "workbuddy" && $("btnAddWorkbuddy")) $("btnAddWorkbuddy").hidden = false;
     if (id === "workbuddy-ai" && $("btnAddWorkbuddyAI")) $("btnAddWorkbuddyAI").hidden = false;
-    if (id === "opencode-zen-free" && $("btnAddZen")) $("btnAddZen").hidden = false;
     if (id === "minimax-code") {
       if ($("btnAddMiniMax")) $("btnAddMiniMax").hidden = false;
       if ($("btnAddMiniMaxGlobal")) $("btnAddMiniMaxGlobal").hidden = false;
@@ -1739,6 +1860,232 @@
     return reasons;
   }
 
+  var MODEL_CONTEXT_MIN = { "32k": 32000, "128k": 128000, "256k": 256000 };
+  var MODEL_FAILURE_LABELS = {
+    model_unavailable: "模型无法访问",
+    rate_limited: "请求被限流，请稍后重试",
+    auth: "凭证或授权异常",
+    timeout: "测试超时",
+    network: "网络连接失败",
+    server: "上游服务暂时不可用",
+    invalid_response: "模型返回内容异常",
+    config: "模型或供应商已停用",
+    no_credential: "没有可用凭证",
+    unknown: "测试失败"
+  };
+
+  function modelDraftDisabledKind(providerId, modelId) {
+    if (!state.modelDraft) return "none";
+    var id = lower(modelId);
+    var manual = state.modelDraft.disabledModels.indexOf(providerId + ":" + id) >= 0;
+    var exKey = providerExcludeKey(providerId);
+    var excluded = (state.modelDraft.exclude[exKey] || []).indexOf(id) >= 0;
+    if (manual && excluded) return "both";
+    if (manual) return "manual";
+    if (excluded) return "exclude";
+    return "none";
+  }
+
+  function modelTestFailureKind(result) {
+    if (!result || result.ok || result.running) return "";
+    var kind = lower(result.failure_kind || "");
+    if (kind) return kind;
+    if (result.status === 429) return "rate_limited";
+    if (result.status === 401 || result.status === 403) return "auth";
+    if (result.status === 408 || result.status === 504) return "timeout";
+    if (result.status >= 500) return "server";
+    return "unknown";
+  }
+
+  function modelTestCategory(result) {
+    if (!result) return "untested";
+    if (result.running) return "running";
+    if (result.ok) return "passed";
+    return modelTestFailureKind(result) === "model_unavailable" ? "unavailable" : "failed";
+  }
+
+  function modelTestFailureLabel(result) {
+    var kind = modelTestFailureKind(result);
+    return MODEL_FAILURE_LABELS[kind] || MODEL_FAILURE_LABELS.unknown;
+  }
+
+  function modelContextMatches(value) {
+    if (state.modelContext === "any") return true;
+    var n = Number(value || 0);
+    if (state.modelContext === "unknown") return !isFinite(n) || n <= 0;
+    var minimum = MODEL_CONTEXT_MIN[state.modelContext];
+    return isFinite(n) && n >= minimum;
+  }
+
+  function modelMatchesFilters(providerId, model, overrides) {
+    var status = overrides && overrides.status !== undefined ? overrides.status : state.modelStatus;
+    var search = lower(state.modelSearch);
+    if (search && lower(model.id).indexOf(search) < 0 && lower(model.name).indexOf(search) < 0) return false;
+    var disabled = modelDraftIsDisabled(providerId, model.id);
+    if (status === "enabled" && disabled) return false;
+    if (status === "disabled" && !disabled) return false;
+    if (state.modelCapabilities.reasoning && !model.reasoning) return false;
+    if (state.modelCapabilities.images && !model.supports_images) return false;
+    if (!modelContextMatches(model.context_length)) return false;
+    if (state.modelDisabledReason !== "any" && modelDraftDisabledKind(providerId, model.id) !== state.modelDisabledReason) return false;
+    if (state.modelTestFilter !== "all") {
+      var category = modelTestCategory(state.modelTestResults[modelTestKey(providerId, model.id)]);
+      if (category !== state.modelTestFilter) return false;
+    }
+    return true;
+  }
+
+  function filteredModelsForProvider(providerId) {
+    return (providerCatalog(providerId).models || []).filter(function (model) {
+      return modelMatchesFilters(providerId, model);
+    });
+  }
+
+  function visibleModelEntries() {
+    var entries = [];
+    PROVIDER_ORDER.forEach(function (providerId) {
+      if (state.modelFilter !== "all" && state.modelFilter !== providerId) return;
+      filteredModelsForProvider(providerId).forEach(function (model) {
+        entries.push({ provider: providerId, model: model, key: modelTestKey(providerId, model.id) });
+      });
+    });
+    return entries;
+  }
+
+  function modelStatusCounts() {
+    var counts = { all: 0, enabled: 0, disabled: 0 };
+    PROVIDER_ORDER.forEach(function (providerId) {
+      if (state.modelFilter !== "all" && state.modelFilter !== providerId) return;
+      (providerCatalog(providerId).models || []).forEach(function (model) {
+        if (!modelMatchesFilters(providerId, model, { status: "all" })) return;
+        counts.all++;
+        if (modelDraftIsDisabled(providerId, model.id)) counts.disabled++;
+        else counts.enabled++;
+      });
+    });
+    return counts;
+  }
+
+  function modelScopeTotal() {
+    var total = 0;
+    PROVIDER_ORDER.forEach(function (providerId) {
+      if (state.modelFilter !== "all" && state.modelFilter !== providerId) return;
+      total += (providerCatalog(providerId).models || []).length;
+    });
+    return total;
+  }
+
+  function modelAdvancedActiveCount() {
+    var count = 0;
+    if (state.modelCapabilities.reasoning) count++;
+    if (state.modelCapabilities.images) count++;
+    if (state.modelContext !== "any") count++;
+    if (state.modelDisabledReason !== "any") count++;
+    if (state.modelTestFilter !== "all") count++;
+    return count;
+  }
+
+  function hasModelFilters() {
+    return !!lower(state.modelSearch) || state.modelStatus !== "all" || modelAdvancedActiveCount() > 0;
+  }
+
+  function clearModelFilters() {
+    state.modelSearch = "";
+    state.modelStatus = "all";
+    state.modelCapabilities = { reasoning: false, images: false };
+    state.modelContext = "any";
+    state.modelDisabledReason = "any";
+    state.modelTestFilter = "all";
+    syncModelRoute();
+    renderModels();
+  }
+
+  function applyModelFilterChange() {
+    syncModelRoute();
+    renderModels();
+  }
+
+  function removeModelFilter(kind, value) {
+    if (kind === "status") state.modelStatus = "all";
+    else if (kind === "capability" && value === "reasoning") state.modelCapabilities.reasoning = false;
+    else if (kind === "capability" && value === "image") state.modelCapabilities.images = false;
+    else if (kind === "context") state.modelContext = "any";
+    else if (kind === "reason") state.modelDisabledReason = "any";
+    else if (kind === "test") state.modelTestFilter = "all";
+    else if (kind === "search") state.modelSearch = "";
+    applyModelFilterChange();
+  }
+
+  function syncModelFilterControls() {
+    var search = $("modelSearch");
+    if (search && search.value !== state.modelSearch) search.value = state.modelSearch;
+    var reasoning = $("modelCapReasoning");
+    if (reasoning) reasoning.checked = !!state.modelCapabilities.reasoning;
+    var images = $("modelCapImages");
+    if (images) images.checked = !!state.modelCapabilities.images;
+    var context = $("modelContextFilter");
+    if (context) context.value = state.modelContext;
+    var reason = $("modelDisabledReasonFilter");
+    if (reason) reason.value = state.modelDisabledReason;
+    var test = $("modelTestFilter");
+    if (test) test.value = state.modelTestFilter;
+    var panel = $("modelAdvancedPanel");
+    if (panel) panel.hidden = !state.modelAdvancedOpen;
+    var trigger = $("btnModelAdvanced");
+    if (trigger) trigger.setAttribute("aria-expanded", state.modelAdvancedOpen ? "true" : "false");
+    var count = $("modelAdvancedCount");
+    if (count) {
+      var active = modelAdvancedActiveCount();
+      count.textContent = String(active);
+      count.hidden = active <= 0;
+    }
+    var clearBtn = $("btnClearModelFilters");
+    if (clearBtn) clearBtn.hidden = !hasModelFilters();
+  }
+
+  function renderModelStatusTabs() {
+    var root = $("modelStatusTabs");
+    if (!root) return;
+    clear(root);
+    var counts = modelStatusCounts();
+    var items = [
+      { id: "all", name: "全部", count: counts.all },
+      { id: "enabled", name: "已启用", count: counts.enabled },
+      { id: "disabled", name: "已停用", count: counts.disabled }
+    ];
+    items.forEach(function (item) {
+      var active = state.modelStatus === item.id;
+      root.appendChild(el("button", {
+        class: "segmented-btn" + (active ? " active" : ""), type: "button", "aria-pressed": active ? "true" : "false",
+        onclick: function () {
+          state.modelStatus = item.id;
+          applyModelFilterChange();
+        }
+      }, el("span", { text: item.name }), el("span", { class: "count", text: String(item.count) })));
+    });
+  }
+
+  function renderModelActiveFilters() {
+    var root = $("modelActiveFilters");
+    if (!root) return;
+    clear(root);
+    var items = [];
+    if (lower(state.modelSearch)) items.push({ kind: "search", value: "search", label: "搜索：" + state.modelSearch });
+    if (state.modelStatus !== "all") items.push({ kind: "status", value: state.modelStatus, label: state.modelStatus === "enabled" ? "已启用" : "已停用" });
+    if (state.modelCapabilities.reasoning) items.push({ kind: "capability", value: "reasoning", label: "推理" });
+    if (state.modelCapabilities.images) items.push({ kind: "capability", value: "image", label: "图片" });
+    if (state.modelContext !== "any") items.push({ kind: "context", value: state.modelContext, label: "上下文 " + (state.modelContext === "unknown" ? "未知" : "≥ " + state.modelContext.toUpperCase()) });
+    if (state.modelDisabledReason !== "any") items.push({ kind: "reason", value: state.modelDisabledReason, label: { manual: "手动停用", exclude: "配置排除", both: "两种停用原因" }[state.modelDisabledReason] });
+    if (state.modelTestFilter !== "all") items.push({ kind: "test", value: state.modelTestFilter, label: { passed: "测试通过", unavailable: "无法访问", failed: "其他失败", untested: "未测试" }[state.modelTestFilter] });
+    root.hidden = items.length === 0;
+    items.forEach(function (item) {
+      root.appendChild(el("button", {
+        class: "model-active-filter", type: "button", title: "移除筛选：" + item.label,
+        onclick: function () { removeModelFilter(item.kind, item.value); }
+      }, el("span", { text: item.label }), el("span", { class: "remove", text: "×" })));
+    });
+  }
+
   function renderModelFilters() {
     var root = $("modelFilters");
     if (!root) return;
@@ -1767,75 +2114,645 @@
         "aria-selected": active ? "true" : "false",
         onclick: function () {
           state.modelFilter = item.id;
-          try { history.replaceState(null, "", hashForRoute({ view: "models", provider: item.id })); } catch (e) { /* ignore */ }
-          renderModels();
+          applyModelFilterChange();
         }
       }, el("span", { text: item.name }), el("span", { class: "count", text: item.enabled + "/" + item.total })));
     });
   }
 
-  function applyModelDraftState(providerId, modelId, disabled) {
+  function applyModelDraftStateTo(draft, providerId, modelId, disabled) {
     var id = lower(modelId);
     var key = providerId + ":" + id;
-    var list = state.modelDraft.disabledModels;
+    var list = draft.disabledModels;
     var exKey = providerExcludeKey(providerId);
-    var ex = state.modelDraft.exclude[exKey] || [];
+    var ex = draft.exclude[exKey] || [];
     if (disabled) {
-      if (list.indexOf(key) < 0) list.push(key);
-      return;
+      if (list.indexOf(key) >= 0) return false;
+      list.push(key);
+      return true;
     }
     var nextList = list.filter(function (item) { return item !== key; });
-    state.modelDraft.disabledModels = nextList;
-    state.modelDraft.exclude[exKey] = ex.filter(function (item) { return item !== id; });
+    var nextEx = ex.filter(function (item) { return item !== id; });
+    var changed = nextList.length !== list.length || nextEx.length !== ex.length;
+    draft.disabledModels = nextList;
+    draft.exclude[exKey] = nextEx;
+    return changed;
+  }
+
+  function modelConfigPatch(draft) {
+    return {
+      disabled_models: draft.disabledModels.slice(),
+      exclude_models: draft.exclude.workbuddy.slice(),
+      sensenova: { exclude_models: draft.exclude.sensenova.slice() },
+      modelscope: { exclude_models: draft.exclude.modelscope.slice() },
+      opencode_zen: { exclude_models: draft.exclude.opencode_zen.slice() },
+      minimax_code: { exclude_models: draft.exclude.minimax_code.slice() },
+      aistudio2api: { exclude_models: draft.exclude.aistudio2api.slice() }
+    };
+  }
+
+  async function commitModelDraft(nextDraft, message, undoMessage) {
+    if (state.modelsSaving || !nextDraft) return false;
+    var previous = state.modelDraft ? clone(state.modelDraft) : null;
+    state.modelUndo = null;
+    state.modelDraft = clone(nextDraft);
+    state.modelsSaving = true;
+    setBusy(true);
+    renderModels();
+    updateControls();
+    try {
+      await patchPluginConfig(modelConfigPatch(nextDraft));
+      showBanner("ok", "模型设置已保存，正在热重载插件…", 0);
+      await delay(1200);
+      await loadAll({ silent: false });
+      if (undoMessage && previous) {
+        var sticky = $("banner");
+        if (sticky) sticky.hidden = true;
+        if (state.bannerTimer) { clearTimeout(state.bannerTimer); state.bannerTimer = null; }
+        state.modelUndo = { draft: previous, message: undoMessage };
+        showActionToast("ok", message + "，已实时生效", "撤销", undoLastModelAction, 10000);
+      } else {
+        showBanner("ok", message);
+      }
+      return true;
+    } catch (err) {
+      state.modelDraft = previous;
+      setBannerError(err);
+      renderModels();
+      updateControls();
+      return false;
+    } finally {
+      state.modelsSaving = false;
+      setBusy(false);
+      renderModels();
+      updateControls();
+    }
+  }
+
+  function undoLastModelAction() {
+    var undo = state.modelUndo;
+    if (!undo || !undo.draft || state.modelsSaving) return;
+    state.modelUndo = null;
+    void commitModelDraft(undo.draft, undo.message || "已撤销上次模型操作", "");
   }
 
   function setModelDisabled(providerId, modelId, disabled) {
-    if (state.modelsSaving) return;
-    applyModelDraftState(providerId, modelId, disabled);
-    state.modelDirty = true;
+    if (state.modelsSaving || state.modelTesting || !state.modelDraft) return;
+    var nextDraft = clone(state.modelDraft);
+    if (!applyModelDraftStateTo(nextDraft, providerId, modelId, disabled)) {
+      renderModels();
+      updateControls();
+      return;
+    }
+    var action = disabled ? "停用 " : "启用 ";
+    void commitModelDraft(nextDraft, "已" + action + modelId, "已撤销" + action + modelId);
+  }
+
+  // ---- model self-test -----------------------------------------------------
+
+  function modelTestKey(providerId, modelId) {
+    return providerId + ":" + lower(modelId);
+  }
+
+  function isModelSelected(providerId, modelId) {
+    return (state.modelSelected || []).indexOf(modelTestKey(providerId, modelId)) >= 0;
+  }
+
+  function toggleModelSelection(providerId, modelId, checked) {
+    var key = modelTestKey(providerId, modelId);
+    var list = state.modelSelected || (state.modelSelected = []);
+    var idx = list.indexOf(key);
+    if (checked && idx < 0) list.push(key);
+    if (!checked && idx >= 0) list.splice(idx, 1);
     renderModels();
     updateControls();
   }
 
-  function bulkSetProviderModels(providerId, disabled) {
-    if (state.modelsSaving) return;
-    var models = providerCatalog(providerId).models || [];
-    models.forEach(function (model) { applyModelDraftState(providerId, model.id, disabled); });
-    state.modelDirty = true;
+  function selectedModelEntries() {
+    var seen = {};
+    var out = [];
+    (state.modelSelected || []).forEach(function (key) {
+      if (seen[key]) return;
+      seen[key] = true;
+      var parts = modelKeyParts(key);
+      var model = modelCatalogEntry(parts.provider, parts.model);
+      if (model) out.push({ provider: parts.provider, model: model, key: key });
+    });
+    return out;
+  }
+
+  function selectedProviderIds(entries) {
+    var present = {};
+    entries.forEach(function (entry) { present[entry.provider] = true; });
+    return PROVIDER_ORDER.filter(function (providerId) { return !!present[providerId]; });
+  }
+
+  function pruneModelSelection() {
+    var allowed = {};
+    PROVIDER_ORDER.forEach(function (providerId) {
+      (providerCatalog(providerId).models || []).forEach(function (model) {
+        allowed[modelTestKey(providerId, model.id)] = true;
+      });
+    });
+    state.modelSelected = (state.modelSelected || []).filter(function (key) { return !!allowed[key]; });
+  }
+
+  function applyVisibleSelection(entries, checked) {
+    var visible = {};
+    entries.forEach(function (entry) { visible[entry.key] = true; });
+    var current = state.modelSelected || [];
+    if (checked) {
+      var existing = {};
+      current.forEach(function (key) { existing[key] = true; });
+      entries.forEach(function (entry) {
+        if (existing[entry.key]) return;
+        current.push(entry.key);
+        existing[entry.key] = true;
+      });
+      state.modelSelected = current;
+    } else {
+      state.modelSelected = current.filter(function (key) { return !visible[key]; });
+    }
     renderModels();
     updateControls();
+  }
+
+  function setAllVisibleSelected(checked) {
+    applyVisibleSelection(visibleModelEntries(), checked);
+  }
+
+  function setGroupVisibleSelected(providerId, checked) {
+    var entries = visibleModelEntries().filter(function (entry) { return entry.provider === providerId; });
+    applyVisibleSelection(entries, checked);
+  }
+
+  function clearModelSelection() {
+    state.modelSelected = [];
+    renderModels();
+    updateControls();
+  }
+
+  function keepOnlyPlan(providerId, selectedModels) {
+    var selected = {};
+    selectedModels.forEach(function (model) { selected[lower(model.id)] = true; });
+    var enableTargets = [];
+    var disableOthers = [];
+    (providerCatalog(providerId).models || []).forEach(function (model) {
+      var disabled = modelDraftIsDisabled(providerId, model.id);
+      if (selected[lower(model.id)]) {
+        if (disabled) enableTargets.push(model);
+      } else if (!disabled) {
+        disableOthers.push(model);
+      }
+    });
+    return { enableTargets: enableTargets, disableOthers: disableOthers };
+  }
+
+  function keepModelsMessage(providerId, selectedCount, plan) {
+    var details = [];
+    if (plan.enableTargets.length) details.push("启用 " + plan.enableTargets.length + " 个");
+    if (plan.disableOthers.length) details.push("停用 " + plan.disableOthers.length + " 个");
+    var message = providerMeta(providerId).name + " 已仅保留 " + selectedCount + " 个模型";
+    return details.length ? message + "（" + details.join("，") + "）" : message;
+  }
+
+  function keepProviderModels(providerId, selectedModels) {
+    if (state.modelsSaving || state.modelTesting || !selectedModels.length || !state.modelDraft) return false;
+    var plan = keepOnlyPlan(providerId, selectedModels);
+    var changed = plan.enableTargets.length + plan.disableOthers.length;
+    if (!changed) {
+      showBanner("warn", providerMeta(providerId).name + " 已经是该保留结果");
+      return false;
+    }
+    var nextDraft = clone(state.modelDraft);
+    plan.enableTargets.forEach(function (model) { applyModelDraftStateTo(nextDraft, providerId, model.id, false); });
+    plan.disableOthers.forEach(function (model) { applyModelDraftStateTo(nextDraft, providerId, model.id, true); });
+    var message = keepModelsMessage(providerId, selectedModels.length, plan);
+    void commitModelDraft(nextDraft, message, "已撤销 " + providerMeta(providerId).name + " 的仅保留操作");
+    return true;
+  }
+
+  function keepSingleModel(providerId, modelId) {
+    var model = modelCatalogEntry(providerId, modelId);
+    if (model) keepProviderModels(providerId, [model]);
+  }
+
+  function keepSelectedModels() {
+    var entries = selectedModelEntries();
+    if (!entries.length) {
+      showBanner("warn", "请先勾选要保留的模型");
+      return;
+    }
+    var providers = selectedProviderIds(entries);
+    if (providers.length !== 1) {
+      showBanner("warn", "仅保留所选只支持单个厂商；请在同一厂商内选择要保留的模型");
+      return;
+    }
+    var providerId = providers[0];
+    var models = entries.filter(function (entry) { return entry.provider === providerId; }).map(function (entry) { return entry.model; });
+    keepProviderModels(providerId, models);
+  }
+
+  function enableSelectedModels() {
+    if (state.modelsSaving || state.modelTesting || !state.modelDraft) return;
+    var entries = selectedModelEntries();
+    if (!entries.length) {
+      showBanner("warn", "请先勾选要启用的模型");
+      return;
+    }
+    var nextDraft = clone(state.modelDraft);
+    var changed = 0;
+    entries.forEach(function (entry) {
+      if (applyModelDraftStateTo(nextDraft, entry.provider, entry.model.id, false)) changed++;
+    });
+    if (!changed) {
+      showBanner("warn", "选中的模型均已启用");
+      return;
+    }
+    void commitModelDraft(nextDraft, "已启用 " + changed + " 个模型", "已撤销启用 " + changed + " 个模型");
+  }
+
+  function disableSelectedModels() {
+    if (state.modelsSaving || state.modelTesting || !state.modelDraft) return;
+    var entries = selectedModelEntries();
+    if (!entries.length) {
+      showBanner("warn", "请先勾选要停用的模型");
+      return;
+    }
+    var nextDraft = clone(state.modelDraft);
+    var changed = 0;
+    entries.forEach(function (entry) {
+      if (applyModelDraftStateTo(nextDraft, entry.provider, entry.model.id, true)) changed++;
+    });
+    if (!changed) {
+      showBanner("warn", "选中的模型均已停用");
+      return;
+    }
+    void commitModelDraft(nextDraft, "已停用 " + changed + " 个模型", "已撤销停用 " + changed + " 个模型");
+  }
+
+  function modelTestTriedNote(result) {
+    var tried = Number(result && result.tried);
+    return isFinite(tried) && tried > 1 ? "已尝试 " + tried + " 个凭证" : "";
+  }
+
+  function modelTestSummary(result) {
+    if (result.running) return "测试中…";
+    var triedNote = modelTestTriedNote(result);
+    if (result.ok) {
+      var parts = [];
+      if (typeof result.latency_ms === "number") parts.push(result.latency_ms + "ms");
+      if (result.reply) parts.push("回复：" + result.reply);
+      if (triedNote) parts.push("尝试 " + Number(result.tried) + " 个凭证后通过");
+      return parts.length ? "✓ " + parts.join(" · ") : "✓ 通过";
+    }
+    var kind = modelTestFailureKind(result);
+    var label = modelTestFailureLabel(result);
+    var suffix = triedNote ? "（" + triedNote + "）" : "";
+    if ((kind === "unknown" || kind === "config" || kind === "no_credential") && result.error) return "✗ " + label + "：" + result.error + suffix;
+    return "✗ " + label + suffix;
+  }
+
+  function modelTestResultNode(result) {
+    var category = modelTestCategory(result);
+    return el("div", {
+      class: "model-test-result" + (category === "running" ? " running" : category === "passed" ? " ok" : category === "unavailable" ? " unavailable" : " fail"),
+      text: modelTestSummary(result)
+    });
+  }
+
+  function modelKeyParts(key) {
+    var idx = key.indexOf(":");
+    return { provider: key.slice(0, idx), model: key.slice(idx + 1) };
+  }
+
+  function modelCatalogEntry(providerId, modelId) {
+    var models = providerCatalog(providerId).models || [];
+    var wanted = lower(modelId);
+    for (var i = 0; i < models.length; i++) if (lower(models[i].id) === wanted) return models[i];
+    return null;
+  }
+
+  function eligibleTestJobs(jobs) {
+    var seen = {};
+    var eligible = [];
+    var skipped = 0;
+    jobs.forEach(function (job) {
+      var key = modelTestKey(job.provider, job.model);
+      if (seen[key]) return;
+      seen[key] = true;
+      var entry = modelCatalogEntry(job.provider, job.model);
+      if (!entry || !providerEnabledInCfg(job.provider) || modelDraftIsDisabled(job.provider, entry.id)) {
+        skipped++;
+        return;
+      }
+      eligible.push({ provider: job.provider, model: entry.id });
+    });
+    return { jobs: eligible, skipped: skipped };
+  }
+
+  function summarizeModelTestResults(results) {
+    var summary = { total: 0, passed: 0, unavailable: 0, failed: 0, running: 0 };
+    Object.keys(results || {}).forEach(function (key) {
+      var category = modelTestCategory(results[key]);
+      summary.total++;
+      if (category === "passed") summary.passed++;
+      else if (category === "unavailable") summary.unavailable++;
+      else if (category === "failed") summary.failed++;
+      else if (category === "running") summary.running++;
+    });
+    return summary;
+  }
+
+  function unavailableModelsFromRun() {
+    var run = state.modelTestRun;
+    if (!run || !run.results) return [];
+    var out = [];
+    Object.keys(run.results).forEach(function (key) {
+      if (modelTestCategory(run.results[key]) !== "unavailable") return;
+      var parts = modelKeyParts(key);
+      var entry = modelCatalogEntry(parts.provider, parts.model);
+      if (!entry || modelDraftIsDisabled(parts.provider, entry.id)) return;
+      out.push({ provider: parts.provider, model: entry.id, key: key });
+    });
+    return out;
+  }
+
+  function disableUnavailableFromRun() {
+    if (state.modelsSaving || state.modelTesting || !state.modelDraft) return;
+    var targets = unavailableModelsFromRun();
+    if (!targets.length) { showBanner("warn", "本次测试没有可禁用的无法访问模型"); return; }
+    var nextDraft = clone(state.modelDraft);
+    var changed = 0;
+    targets.forEach(function (item) {
+      if (applyModelDraftStateTo(nextDraft, item.provider, item.model, true)) changed++;
+    });
+    if (!changed) {
+      showBanner("warn", "本次测试没有可停用的无法访问模型");
+      return;
+    }
+    void commitModelDraft(nextDraft, "已停用 " + changed + " 个无法访问模型", "已撤销停用 " + changed + " 个无法访问模型");
+  }
+
+  async function runModelTests(jobs, label, options) {
+    if (state.modelTesting || !jobs.length) return;
+    var opts = options || {};
+    var trackRun = !!opts.trackRun;
+    var runResults = {};
+    state.modelUndo = null;
+    state.modelTesting = true;
+    state.modelTestStopRequested = false;
+    if (trackRun) {
+      state.modelTestRun = {
+        id: Date.now(), label: label, total: jobs.length, skipped: Number(opts.skipped || 0),
+        results: {}, startedAt: Date.now(), finishedAt: 0, finished: false, stopped: false
+      };
+      jobs.forEach(function (job) { delete state.modelTestResults[modelTestKey(job.provider, job.model)]; });
+    }
+    setBusy(true);
+    renderModels();
+    updateControls();
+    try {
+      var intro = label + "：共 " + jobs.length + " 项，正在逐个测试…";
+      if (opts.skipped) intro += "（已跳过 " + opts.skipped + " 个停用项）";
+      showBanner("ok", intro, 0);
+      for (var i = 0; i < jobs.length; i++) {
+        if (state.modelTestStopRequested) break;
+        var job = jobs[i];
+        var key = modelTestKey(job.provider, job.model);
+        var running = { running: true, provider: job.provider, model: job.model };
+        state.modelTestResults[key] = running;
+        runResults[key] = running;
+        if (trackRun) state.modelTestRun.results[key] = running;
+        renderModels();
+        updateControls();
+        var result;
+        try {
+          var resp = await mgmtFetch(MODELS_TEST_PATH, { method: "POST", body: JSON.stringify({ provider: job.provider, model: job.model }) });
+          result = resp && typeof resp === "object" ? resp : { ok: false, provider: job.provider, model: job.model, error: "响应格式异常", failure_kind: "invalid_response" };
+        } catch (err) {
+          result = {
+            ok: false,
+            provider: job.provider,
+            model: job.model,
+            error: err && err.message ? err.message : "测试请求失败",
+            failure_kind: "network"
+          };
+        }
+        state.modelTestResults[key] = result;
+        runResults[key] = result;
+        if (trackRun) state.modelTestRun.results[key] = result;
+        renderModels();
+        updateControls();
+        var progress = summarizeModelTestResults(runResults);
+        showBanner("ok", label + "：进度 " + (i + 1) + "/" + jobs.length + "（通过 " + progress.passed + "，无法访问 " + progress.unavailable + "，其他失败 " + progress.failed + "）", 0);
+      }
+      if (trackRun) {
+        state.modelTestRun.finished = true;
+        state.modelTestRun.finishedAt = Date.now();
+        state.modelTestRun.stopped = state.modelTestStopRequested;
+      }
+      var summary = summarizeModelTestResults(runResults);
+      if (state.modelTestStopRequested) {
+        showBanner("warn", label + "：已停止，已测试 " + summary.total + "/" + jobs.length + "（通过 " + summary.passed + "，无法访问 " + summary.unavailable + "，其他失败 " + summary.failed + "）");
+      } else {
+        showBanner(summary.unavailable || summary.failed ? "warn" : "ok", label + "：完成，通过 " + summary.passed + "，无法访问 " + summary.unavailable + "，其他失败 " + summary.failed);
+      }
+    } finally {
+      state.modelTesting = false;
+      state.modelTestStopRequested = false;
+      setBusy(false);
+      renderModels();
+      updateControls();
+    }
+  }
+
+  function runSingleModelTest(providerId, modelId) {
+    return runModelTests([{ provider: providerId, model: modelId }], "测试 " + modelId, { trackRun: false });
+  }
+
+  function runSelectedModelTests() {
+    var jobs = (state.modelSelected || []).map(modelKeyParts);
+    if (!jobs.length) { showBanner("warn", "请先勾选要测试的模型"); return; }
+    var eligible = eligibleTestJobs(jobs);
+    if (!eligible.jobs.length) { showBanner("warn", "选中的模型均已停用，无法测试"); return; }
+    return runModelTests(eligible.jobs, "测试选中模型", { trackRun: true, skipped: eligible.skipped });
+  }
+
+  function runProviderEnabledTests(providerId, models) {
+    var meta = providerMeta(providerId);
+    if (!providerEnabledInCfg(providerId)) { showBanner("warn", meta.name + " 已停用，无法测试"); return; }
+    var source = models || filteredModelsForProvider(providerId);
+    var jobs = source
+      .filter(function (model) { return !modelDraftIsDisabled(providerId, model.id); })
+      .map(function (model) { return { provider: providerId, model: model.id }; });
+    if (!jobs.length) { showBanner("warn", meta.name + " 当前没有可测试的模型"); return; }
+    return runModelTests(jobs, "测试 " + meta.name + " 当前可用模型", { trackRun: true, skipped: source.length - jobs.length });
+  }
+
+  function modelSelectionBlocked() {
+    return !!(state.busy || state.saving || state.running || state.settingsSaving || state.modelsSaving || state.providerSaving || state.accountBusy || state.oauthBusy || state.modelTesting);
+  }
+
+  function refreshModelBatchActions() {
+    var selected = selectedModelEntries();
+    var selectedCount = selected.length;
+    var providers = selectedProviderIds(selected);
+    var blocked = modelSelectionBlocked();
+    var enableBtn = $("btnEnableSelected");
+    var disableBtn = $("btnDisableSelected");
+    var keepBtn = $("btnKeepSelected");
+    var testBtn = $("btnTestSelected");
+    var stopBtn = $("btnStopModelTests");
+    var unavailableBtn = $("btnDisableUnavailable");
+    var clearBtn = $("btnClearModelSelection");
+    var canEnable = selected.some(function (entry) { return modelDraftIsDisabled(entry.provider, entry.model.id); });
+    var canDisable = selected.some(function (entry) { return !modelDraftIsDisabled(entry.provider, entry.model.id); });
+    if (enableBtn) {
+      enableBtn.textContent = "启用选中（" + selectedCount + "）";
+      enableBtn.disabled = blocked || selectedCount === 0 || !canEnable;
+      enableBtn.title = "启用所有已选模型（包括不在当前筛选结果中的已选项）";
+    }
+    if (disableBtn) {
+      disableBtn.textContent = "停用选中（" + selectedCount + "）";
+      disableBtn.disabled = blocked || selectedCount === 0 || !canDisable;
+      disableBtn.title = "停用所有已选模型（包括不在当前筛选结果中的已选项）";
+    }
+    if (keepBtn) {
+      if (!selectedCount) {
+        keepBtn.textContent = "仅保留所选";
+        keepBtn.disabled = true;
+        keepBtn.title = "先选择同一厂商内要保留的模型";
+      } else if (providers.length !== 1) {
+        keepBtn.textContent = "仅保留所选（需单个厂商）";
+        keepBtn.disabled = true;
+        keepBtn.title = "仅保留所选只能在单个厂商内使用";
+      } else {
+        var providerId = providers[0];
+        var meta = providerMeta(providerId);
+        var models = selected.filter(function (entry) { return entry.provider === providerId; }).map(function (entry) { return entry.model; });
+        var plan = keepOnlyPlan(providerId, models);
+        var canKeep = plan.enableTargets.length + plan.disableOthers.length > 0;
+        keepBtn.textContent = "仅保留 " + meta.name + " 所选（" + selectedCount + "）";
+        keepBtn.disabled = blocked || !canKeep;
+        keepBtn.title = canKeep ? "启用所选模型，并停用 " + meta.name + " 其他已启用模型" : meta.name + " 已经是该保留结果";
+      }
+    }
+    if (testBtn) {
+      testBtn.textContent = "测试选中（" + selectedCount + "）";
+      testBtn.disabled = blocked || selectedCount === 0;
+    }
+    if (stopBtn) {
+      stopBtn.hidden = !state.modelTesting;
+      stopBtn.disabled = state.modelTestStopRequested;
+      stopBtn.textContent = state.modelTestStopRequested ? "正在停止…" : "停止测试";
+    }
+    if (unavailableBtn) {
+      var unavailable = unavailableModelsFromRun();
+      unavailableBtn.hidden = unavailable.length === 0;
+      unavailableBtn.textContent = "停用测试中无法访问的模型（" + unavailable.length + "）";
+      unavailableBtn.disabled = blocked || unavailable.length === 0;
+    }
+    if (clearBtn) {
+      clearBtn.hidden = selectedCount === 0;
+      clearBtn.disabled = blocked || selectedCount === 0;
+    }
+  }
+
+  function renderModelBatchBar(entries, scopeTotal) {
+    var selectAll = $("modelSelectAll");
+    var selectAllLabel = $("modelSelectAllLabel");
+    var resultSummary = $("modelResultSummary");
+    var selectionSummary = $("modelSelectionSummary");
+    var selectedCount = (state.modelSelected || []).length;
+    var visibleCount = entries.length;
+    var visibleSelected = 0;
+    entries.forEach(function (entry) { if (isModelSelected(entry.provider, entry.model.id)) visibleSelected++; });
+    var hiddenSelected = Math.max(0, selectedCount - visibleSelected);
+    if (selectAll) {
+      selectAll.checked = visibleCount > 0 && visibleSelected === visibleCount;
+      selectAll.indeterminate = visibleSelected > 0 && visibleSelected < visibleCount;
+      selectAll.disabled = visibleCount === 0 || modelSelectionBlocked();
+    }
+    if (selectAllLabel) selectAllLabel.textContent = "全选当前结果（" + visibleCount + "）";
+    if (resultSummary) resultSummary.textContent = "显示 " + visibleCount + " / " + scopeTotal;
+    if (selectionSummary) {
+      clear(selectionSummary);
+      if (selectedCount) {
+        selectionSummary.appendChild(document.createTextNode("已选 "));
+        selectionSummary.appendChild(el("strong", { text: String(selectedCount) }));
+        selectionSummary.appendChild(document.createTextNode(" 个模型"));
+        if (hiddenSelected > 0) {
+          selectionSummary.appendChild(document.createTextNode("（其中 " + hiddenSelected + " 个不在当前结果）"));
+        }
+      } else {
+        selectionSummary.textContent = "尚未选择模型";
+      }
+    }
+    refreshModelBatchActions();
+  }
+
+  function renderModelTestRunSummary() {
+    var root = $("modelTestRunSummary");
+    if (!root) return;
+    var run = state.modelTestRun;
+    if (!run) {
+      root.hidden = true;
+      clear(root);
+      return;
+    }
+    root.hidden = false;
+    clear(root);
+    var summary = summarizeModelTestResults(run.results);
+    var finishedCount = summary.passed + summary.unavailable + summary.failed;
+    var title = run.finished ? (run.stopped ? "本次测试已停止" : "本次测试完成") : "正在测试";
+    root.appendChild(el("strong", { text: title }));
+    root.appendChild(el("span", { text: "已测试 " + finishedCount + " / " + run.total + " 个" }));
+    root.appendChild(el("span", { class: "passed", text: "通过 " + summary.passed }));
+    root.appendChild(el("span", { class: "unavailable", text: "无法访问 " + summary.unavailable }));
+    root.appendChild(el("span", { class: "failed", text: "其他失败 " + summary.failed }));
+    if (run.skipped) root.appendChild(el("span", { text: "已跳过 " + run.skipped + " 个停用项" }));
+    if (run.finished && summary.unavailable > 0) root.appendChild(el("span", { text: "可一键停用确认无法访问的模型，其他失败不会计入。" }));
+    if (run.stopped && finishedCount < run.total) root.appendChild(el("span", { text: "剩余 " + (run.total - finishedCount) + " 项未执行" }));
   }
 
   function renderModels() {
     if (!$("modelList")) return;
-    var dirtyHint = $("modelDirtyHint");
-    if (dirtyHint) dirtyHint.hidden = !state.modelDirty;
-    var dirtyBar = $("modelDirtyBar");
-    if (dirtyBar) dirtyBar.hidden = !state.modelDirty;
-    var onlyDisabled = $("modelOnlyDisabled");
-    if (onlyDisabled) onlyDisabled.checked = !!state.modelOnlyDisabled;
+    syncModelFilterControls();
     renderModelFilters();
+    renderModelStatusTabs();
+    renderModelActiveFilters();
+    var entries = visibleModelEntries();
+    pruneModelSelection();
+    renderModelBatchBar(entries, modelScopeTotal());
+    renderModelTestRunSummary();
     var root = $("modelList");
     clear(root);
-    var search = lower(state.modelSearch);
     var rendered = 0;
     PROVIDER_ORDER.forEach(function (providerId) {
       if (state.modelFilter !== "all" && state.modelFilter !== providerId) return;
       var meta = providerMeta(providerId);
       var allModels = providerCatalog(providerId).models || [];
-      var models = allModels.filter(function (model) {
-        if (state.modelOnlyDisabled && !modelDraftIsDisabled(providerId, model.id)) return false;
-        if (!search) return true;
-        return lower(model.id).indexOf(search) >= 0 || lower(model.name).indexOf(search) >= 0;
-      });
-      if ((search || state.modelOnlyDisabled) && !models.length) return;
+      var models = filteredModelsForProvider(providerId);
+      if (hasModelFilters() && !models.length) return;
       rendered++;
       var enabledCount = allModels.filter(function (model) { return !modelDraftIsDisabled(providerId, model.id); }).length;
+      var enabledVisible = models.filter(function (model) { return !modelDraftIsDisabled(providerId, model.id); });
       var providerOn = providerEnabledInCfg(providerId);
+      var groupSelected = 0;
+      models.forEach(function (model) { if (isModelSelected(providerId, model.id)) groupSelected++; });
+      var groupCheck = el("input", {
+        type: "checkbox", class: "model-group-check",
+        "aria-label": "选择 " + meta.name + " 当前结果（" + models.length + "）",
+        title: "选择 " + meta.name + " 当前结果（" + models.length + "）"
+      });
+      groupCheck.checked = models.length > 0 && groupSelected === models.length;
+      groupCheck.indeterminate = groupSelected > 0 && groupSelected < models.length;
+      groupCheck.disabled = models.length === 0 || state.modelTesting || state.modelsSaving;
+      groupCheck.dataset.modelSelectionCheck = "1";
+      groupCheck.addEventListener("change", function () { setGroupVisibleSelected(providerId, groupCheck.checked); });
       var listNode = el("div", { class: "model-list" });
-      if (!models.length) {
-        listNode.appendChild(el("div", { class: "empty", text: "该供应商暂无可用模型目录。" }));
-      }
+      if (!models.length) listNode.appendChild(el("div", { class: "empty", text: "该供应商暂无可用模型目录。" }));
       models.forEach(function (model) {
         var disabled = modelDraftIsDisabled(providerId, model.id);
         var reasons = modelDraftReasons(providerId, model.id);
@@ -1848,32 +2765,59 @@
         var toggle = makeSwitch(!disabled, "启用或停用模型 " + model.id, function (checked) {
           setModelDisabled(providerId, model.id, !checked);
         });
-        listNode.appendChild(el("div", { class: "model-row" + (disabled ? " disabled" : "") },
-          el("div", {},
-            el("div", { class: "model-id", text: model.id }),
-            model.name && lower(model.name) !== lower(model.id) ? el("div", { class: "model-name", text: model.name }) : null
+        var selectionCheck = el("input", {
+          type: "checkbox",
+          checked: isModelSelected(providerId, model.id),
+          disabled: state.modelTesting || state.modelsSaving,
+          "aria-label": "选择 " + model.id + " 进行批量操作"
+        });
+        selectionCheck.dataset.modelSelectionCheck = "1";
+        selectionCheck.addEventListener("change", function () { toggleModelSelection(providerId, model.id, selectionCheck.checked); });
+        var soleEnabled = !disabled && enabledCount === 1;
+        var keepBtn = el("button", {
+          class: "btn btn-ghost btn-sm model-keep-btn", type: "button", disabled: state.modelTesting || state.modelsSaving || soleEnabled,
+          dataset: { modelBulk: "1", actionDisabled: soleEnabled ? "1" : "0" },
+          title: soleEnabled ? "已是该厂商唯一启用模型" : "仅保留此模型，停用 " + meta.name + " 其他已启用模型",
+          "aria-label": soleEnabled ? model.id + " 已是该厂商唯一启用模型" : "仅保留模型 " + model.id,
+          onclick: function () { keepSingleModel(providerId, model.id); }
+        }, el("span", { text: soleEnabled ? "已是唯一" : "仅保留" }));
+        var testBtn = el("button", {
+          class: "btn btn-ghost btn-sm", type: "button", disabled: state.modelTesting || state.modelsSaving, dataset: { modelTest: "1" },
+          "aria-label": "测试模型 " + model.id,
+          onclick: function () { runSingleModelTest(providerId, model.id); }
+        }, el("span", { text: "测试" }));
+        var row = el("div", { class: "model-row" + (disabled ? " disabled" : "") },
+          el("div", { class: "model-info" },
+            selectionCheck,
+            el("div", {},
+              el("div", { class: "model-id", text: model.id }),
+              model.name && lower(model.name) !== lower(model.id) ? el("div", { class: "model-name", text: model.name }) : null
+            )
           ),
           el("div", { class: "model-badges" }, badges),
-          el("div", { class: "model-toggle" }, toggle, el("span", { text: disabled ? "已停用" : "已启用" }))
-        ));
+          el("div", { class: "model-toggle" }, toggle, el("span", { text: disabled ? "已停用" : "已启用" }), keepBtn, testBtn)
+        );
+        var testResult = state.modelTestResults[modelTestKey(providerId, model.id)];
+        if (testResult) row.appendChild(modelTestResultNode(testResult));
+        listNode.appendChild(row);
       });
+      var hintText = enabledCount + " / " + allModels.length + " 已启用";
+      if (hasModelFilters() && models.length !== allModels.length) hintText += " · 当前 " + models.length;
       var group = el("section", { class: "model-group" + (providerOn ? "" : " disabled") },
         el("div", { class: "model-group-head" },
           el("div", { class: "model-group-title" },
+            groupCheck,
             el("img", { src: resourceURL(meta.logo), alt: "" }),
             el("strong", { text: meta.name }),
             el("span", { class: "badge " + (providerOn ? "badge-ok" : "badge-none"), text: providerOn ? "供应商已启用" : "供应商已停用" }),
-            el("span", { class: "hint", text: enabledCount + " / " + allModels.length + " 已启用" })
+            el("span", { class: "hint", text: hintText })
           ),
           el("div", { class: "model-group-actions" },
             el("button", {
-              class: "btn btn-ghost btn-sm", type: "button", disabled: state.modelsSaving, dataset: { modelBulk: "1" },
-              onclick: function () { bulkSetProviderModels(providerId, false); }
-            }, el("span", { text: "全部启用" })),
-            el("button", {
-              class: "btn btn-ghost btn-sm", type: "button", disabled: state.modelsSaving, dataset: { modelBulk: "1" },
-              onclick: function () { bulkSetProviderModels(providerId, true); }
-            }, el("span", { text: "全部停用" }))
+              class: "btn btn-ghost btn-sm", type: "button", disabled: state.modelsSaving || state.modelTesting || !providerOn || !enabledVisible.length,
+              dataset: { modelTest: "1", actionDisabled: (!providerOn || !enabledVisible.length) ? "1" : "0" },
+              onclick: function () { runProviderEnabledTests(providerId, models); }
+            }, el("span", { text: "测试当前可用（" + enabledVisible.length + "）" }))
           )
         ),
         listNode
@@ -1881,48 +2825,16 @@
       root.appendChild(group);
     });
     if (!rendered) {
-      var emptyText = "暂无模型目录。";
-      if (state.modelOnlyDisabled && !search) emptyText = "当前筛选下没有已停用的模型。";
-      else if (search) emptyText = "没有匹配「" + state.modelSearch + "」的模型。";
-      root.appendChild(el("div", { class: "empty", text: emptyText }));
+      var emptyNode = el("div", { class: "empty" });
+      if (hasModelFilters()) {
+        emptyNode.appendChild(el("div", { text: "当前筛选下没有匹配的模型。" }));
+        emptyNode.appendChild(el("button", { class: "btn btn-secondary btn-sm", type: "button", text: "清除筛选", onclick: clearModelFilters }));
+      } else {
+        emptyNode.appendChild(el("div", { text: "暂无模型目录。" }));
+      }
+      root.appendChild(emptyNode);
     }
-  }
-
-  async function saveModels() {
-    if (state.modelsSaving || !state.modelDraft) return;
-    state.modelsSaving = true;
-    setBusy(true);
-    try {
-      var patch = {
-        disabled_models: state.modelDraft.disabledModels.slice(),
-        exclude_models: state.modelDraft.exclude.workbuddy.slice(),
-        sensenova: { exclude_models: state.modelDraft.exclude.sensenova.slice() },
-        modelscope: { exclude_models: state.modelDraft.exclude.modelscope.slice() },
-        opencode_zen: { exclude_models: state.modelDraft.exclude.opencode_zen.slice() },
-        minimax_code: { exclude_models: state.modelDraft.exclude.minimax_code.slice() },
-        aistudio2api: { exclude_models: state.modelDraft.exclude.aistudio2api.slice() }
-      };
-      showBanner("ok", "模型设置已保存，正在热重载插件…", 0);
-      await patchPluginConfig(patch);
-      state.modelDirty = false;
-      await delay(1200);
-      await loadAll({ silent: false });
-      showBanner("ok", "模型启停已生效");
-    } catch (err) {
-      setBannerError(err);
-      renderModels();
-    } finally {
-      state.modelsSaving = false;
-      setBusy(false);
-    }
-  }
-
-  function reloadModelDraft() {
-    if (state.modelsSaving) return;
-    initModelDraft();
-    renderModels();
     updateControls();
-    showBanner("ok", "已还原为当前已保存的模型配置");
   }
 
   // ---- provider settings ---------------------------------------------------
@@ -2210,8 +3122,6 @@
 
   async function runJobs(filter) {
     if (state.running || state.saving) return;
-    if (!state.key) { var key = activeKey(); if (key) state.key = key; }
-    if (!activeKey()) { showGate(); return; }
     state.running = true;
     setBusy(true);
     try {
@@ -2242,7 +3152,7 @@
   }
 
   function updateControls() {
-    var busy = state.busy || state.saving || state.running || state.settingsSaving || state.modelsSaving || state.providerSaving || state.accountBusy || state.oauthBusy;
+    var busy = state.busy || state.saving || state.running || state.settingsSaving || state.modelsSaving || state.providerSaving || state.accountBusy || state.oauthBusy || state.modelTesting;
     var runAll = $("btnRunAll");
     if (runAll) {
       runAll.disabled = busy || !state.data;
@@ -2254,15 +3164,11 @@
     if (reloadBtn) reloadBtn.disabled = busy || !state.data || !state.dirty;
     var refreshBtn = $("btnRefresh");
     if (refreshBtn) refreshBtn.disabled = state.busy || state.saving || state.running || state.settingsSaving || state.modelsSaving || state.providerSaving || state.accountBusy || state.oauthBusy;
-    var saveModelsBtn = $("btnSaveModels");
-    if (saveModelsBtn) saveModelsBtn.disabled = busy || !state.modelDirty || !state.modelDraft;
-    var reloadModelsBtn = $("btnReloadModels");
-    if (reloadModelsBtn) reloadModelsBtn.disabled = busy || !state.modelDirty;
     var saveSettingsBtn = $("btnSaveSettings");
     if (saveSettingsBtn) saveSettingsBtn.disabled = busy || !state.settingsDirty || !state.settingsDraft;
     var reloadSettingsBtn = $("btnReloadSettings");
     if (reloadSettingsBtn) reloadSettingsBtn.disabled = busy || !state.settingsDirty;
-    ["btnAddWorkbuddy", "btnAddWorkbuddyAI", "btnAddZen", "btnAddMiniMax", "btnAddMiniMaxGlobal", "btnAddAIStudio"].forEach(function (id) {
+    ["btnAddWorkbuddy", "btnAddWorkbuddyAI", "btnAddMiniMax", "btnAddMiniMaxGlobal", "btnAddAIStudio"].forEach(function (id) {
       var btn = $(id);
       if (btn) btn.disabled = busy || state.oauthBusy;
     });
@@ -2271,7 +3177,12 @@
     var accountButtons = document.querySelectorAll("[data-account-btn]");
     for (var a = 0; a < accountButtons.length; a++) accountButtons[a].disabled = busy || state.accountBusy;
     var modelBulkButtons = document.querySelectorAll("[data-model-bulk]");
-    for (var m = 0; m < modelBulkButtons.length; m++) modelBulkButtons[m].disabled = busy || state.modelsSaving;
+    for (var m = 0; m < modelBulkButtons.length; m++) modelBulkButtons[m].disabled = busy || state.modelsSaving || modelBulkButtons[m].dataset.actionDisabled === "1";
+    var modelTestButtons = document.querySelectorAll("[data-model-test]");
+    for (var t = 0; t < modelTestButtons.length; t++) modelTestButtons[t].disabled = busy || state.modelTesting || modelTestButtons[t].dataset.actionDisabled === "1";
+    var modelSelectionChecks = document.querySelectorAll("[data-model-selection-check]");
+    for (var k = 0; k < modelSelectionChecks.length; k++) modelSelectionChecks[k].disabled = busy;
+    refreshModelBatchActions();
     var settingsFields = document.querySelectorAll("[data-settings-field]");
     for (var s = 0; s < settingsFields.length; s++) settingsFields[s].disabled = busy || state.settingsSaving;
     var switchInputs = document.querySelectorAll("[data-draft-field]");
@@ -2703,6 +3614,7 @@
     }
     state.signedOut = false;
     state.key = key;
+    state.connError = "";
     rememberSessionKey(key);
     if (input) input.value = "";
     var ok = await loadAll({ silent: false });
@@ -2736,6 +3648,7 @@
         state.requestSeq++;
         state.signedOut = true;
         state.key = "";
+        state.connError = "";
         state.cfg = null;
         state.autoCfg = null;
         state.data = null;
@@ -2743,10 +3656,15 @@
         state.modelCatalog = [];
         state.dirty = false;
         state.settingsDirty = false;
-        state.modelDirty = false;
         state.draft = null;
         state.settingsDraft = null;
         state.modelDraft = null;
+        state.modelSelected = [];
+        state.modelTestResults = {};
+        state.modelTestRun = null;
+        state.modelUndo = null;
+        state.modelTesting = false;
+        state.modelTestStopRequested = false;
         forgetSessionKey();
         showGate();
         showToast("ok", "已清除当前页面的管理密钥");
@@ -2790,7 +3708,8 @@
         }
         state.dirty = false;
         state.settingsDirty = false;
-        state.modelDirty = false;
+        state.modelSelected = [];
+        state.modelUndo = null;
         var ok = await loadAll({ silent: false });
         if (ok) showBanner("ok", "状态已刷新");
       });
@@ -2816,8 +3735,6 @@
     if (addWorkbuddy) addWorkbuddy.addEventListener("click", function () { startOAuth("workbuddy"); });
     var addWorkbuddyAI = $("btnAddWorkbuddyAI");
     if (addWorkbuddyAI) addWorkbuddyAI.addEventListener("click", function () { startOAuth("workbuddy-ai"); });
-    var addZen = $("btnAddZen");
-    if (addZen) addZen.addEventListener("click", function () { startOAuth("opencode-zen-free"); });
     var addMiniMax = $("btnAddMiniMax");
     if (addMiniMax) addMiniMax.addEventListener("click", function () { startOAuth("minimax-code"); });
     var addMiniMaxGlobal = $("btnAddMiniMaxGlobal");
@@ -2873,20 +3790,90 @@
     if (modelSearch) {
       modelSearch.addEventListener("input", function () {
         state.modelSearch = modelSearch.value;
+        applyModelFilterChange();
+      });
+    }
+    var advancedBtn = $("btnModelAdvanced");
+    if (advancedBtn) {
+      advancedBtn.addEventListener("click", function () {
+        state.modelAdvancedOpen = !state.modelAdvancedOpen;
         renderModels();
       });
     }
-    var onlyDisabled = $("modelOnlyDisabled");
-    if (onlyDisabled) {
-      onlyDisabled.addEventListener("change", function () {
-        state.modelOnlyDisabled = !!onlyDisabled.checked;
+    var advancedPanel = $("modelAdvancedPanel");
+    if (advancedPanel) {
+      advancedPanel.addEventListener("keydown", function (event) {
+        if (event.key !== "Escape" || !state.modelAdvancedOpen) return;
+        state.modelAdvancedOpen = false;
         renderModels();
+        if (advancedBtn) advancedBtn.focus();
       });
     }
-    var saveModelsBtn = $("btnSaveModels");
-    if (saveModelsBtn) saveModelsBtn.addEventListener("click", function () { saveModels(); });
-    var reloadModelsBtn = $("btnReloadModels");
-    if (reloadModelsBtn) reloadModelsBtn.addEventListener("click", reloadModelDraft);
+    var clearFiltersBtn = $("btnClearModelFilters");
+    if (clearFiltersBtn) clearFiltersBtn.addEventListener("click", clearModelFilters);
+    var capReasoning = $("modelCapReasoning");
+    if (capReasoning) {
+      capReasoning.addEventListener("change", function () {
+        state.modelCapabilities.reasoning = !!capReasoning.checked;
+        applyModelFilterChange();
+      });
+    }
+    var capImages = $("modelCapImages");
+    if (capImages) {
+      capImages.addEventListener("change", function () {
+        state.modelCapabilities.images = !!capImages.checked;
+        applyModelFilterChange();
+      });
+    }
+    var contextFilter = $("modelContextFilter");
+    if (contextFilter) {
+      contextFilter.addEventListener("change", function () {
+        state.modelContext = contextFilter.value;
+        applyModelFilterChange();
+      });
+    }
+    var disabledReasonFilter = $("modelDisabledReasonFilter");
+    if (disabledReasonFilter) {
+      disabledReasonFilter.addEventListener("change", function () {
+        state.modelDisabledReason = disabledReasonFilter.value;
+        if (state.modelDisabledReason !== "any") state.modelStatus = "disabled";
+        applyModelFilterChange();
+      });
+    }
+    var testFilter = $("modelTestFilter");
+    if (testFilter) {
+      testFilter.addEventListener("change", function () {
+        state.modelTestFilter = testFilter.value;
+        applyModelFilterChange();
+      });
+    }
+    var selectAllModels = $("modelSelectAll");
+    if (selectAllModels) {
+      selectAllModels.addEventListener("change", function () {
+        setAllVisibleSelected(!!selectAllModels.checked);
+      });
+    }
+    var keepSelectedBtn = $("btnKeepSelected");
+    if (keepSelectedBtn) keepSelectedBtn.addEventListener("click", keepSelectedModels);
+    var disableSelectedBtn = $("btnDisableSelected");
+    if (disableSelectedBtn) disableSelectedBtn.addEventListener("click", disableSelectedModels);
+    var enableSelectedBtn = $("btnEnableSelected");
+    if (enableSelectedBtn) enableSelectedBtn.addEventListener("click", enableSelectedModels);
+    var testSelectedBtn = $("btnTestSelected");
+    if (testSelectedBtn) testSelectedBtn.addEventListener("click", function () { runSelectedModelTests(); });
+    var stopModelTestsBtn = $("btnStopModelTests");
+    if (stopModelTestsBtn) {
+      stopModelTestsBtn.addEventListener("click", function () {
+        if (!state.modelTesting) return;
+        state.modelTestStopRequested = true;
+        renderModels();
+        updateControls();
+      });
+    }
+    var disableUnavailableBtn = $("btnDisableUnavailable");
+    if (disableUnavailableBtn) disableUnavailableBtn.addEventListener("click", disableUnavailableFromRun);
+    var clearModelSelectionBtn = $("btnClearModelSelection");
+    if (clearModelSelectionBtn) clearModelSelectionBtn.addEventListener("click", clearModelSelection);
 
     var saveSettingsBtn = $("btnSaveSettings");
     if (saveSettingsBtn) saveSettingsBtn.addEventListener("click", function () { saveSettings(); });
@@ -2929,7 +3916,7 @@
       state.signedOut = false;
       state.key = initial;
       var ok = await loadAll({ silent: false });
-      if (!ok && activeKey()) showGate("无法读取控制台状态，请检查 CPA 服务与密钥");
+      if (!ok && !state.connError) showGate("无法读取控制台状态，请检查 CPA 服务与管理密钥");
     } else {
       showGate();
     }

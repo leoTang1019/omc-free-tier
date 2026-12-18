@@ -121,7 +121,8 @@ The plugin also registers an authenticated **OMC Free Tier 控制台** page in C
 plugin pages sidebar (`/v0/resource/plugins/omc-free-tier/automation`). It manages
 multiple WorkBuddy / WorkBuddy AI / MiniMax Code / Google AI Studio OAuth accounts,
 multiple SenseNova API keys and ModelScope access tokens, the single OpenCode Zen
-Free keyless credential, provider and model switches, provider settings, and the
+Free keyless credential (added through CPA's own plugin card, so the console page
+has no add button for it), provider and model switches, provider settings, and the
 WorkBuddy automation scheduler. The console is organized into Overview, Providers,
 Models and Automation, supports system/light/dark themes, and keeps the current
 view in a client-side hash route. Per-provider credential and configuration panes
@@ -131,6 +132,54 @@ switches update `disabled_providers` and
 CPA's configuration API and take effect after the plugin hot reload. The console
 reads model metadata from `GET /v0/management/plugins/omc-free-tier/models` and
 never returns tokens or API keys.
+
+CPA's management APIs require the management key in `Authorization: Bearer ...` on every
+request; opening the page from the same-origin management panel does not replace that
+header. When the management panel has “remember password” enabled, the console reuses
+the panel's locally stored key. Otherwise it shows a key gate, and a manually entered key
+stays only in the current tab's `sessionStorage`. The public page never embeds accounts or
+secrets and never writes the management key to logs.
+
+The Models page also ships a built-in self-test. The toolbar combines provider
+tabs, search, enabled/disabled status and advanced filters for reasoning, image
+input, context length, disabled reason and test result. Checkboxes are the
+single selection model for batch actions: selections are keyed by
+`provider:model`, persist while filters change, and report how many selected
+models are hidden by the current result set. A provider header checkbox selects
+that provider's visible models, **全选当前结果** only changes visible entries,
+and **清除选择** clears everything.
+
+The page supports three convenient ways to leave one model enabled. Click
+**仅保留** on any model row to enable it and disable every other currently
+enabled model from the same provider in one step; models that were already
+disabled, their disabled reasons, other providers and provider switches remain
+untouched. Select one or more models from a single provider and click
+**仅保留 <provider> 所选（N）** for the same result from the selection bar.
+Alternatively, select the whole provider, clear the model to keep, and click
+**停用选中（N）**. The selection bar also provides **启用选中（N）**,
+**停用选中（N）** and **测试选中（N）**; batch enable/disable applies to all
+selected models, including selected entries hidden by filters, while
+keep-selected is available only when the selection belongs to one provider.
+
+Each row keeps an inline **测试** button, and tests call
+`POST /v0/management/plugins/omc-free-tier/models/test` with the provider, model
+and optional credential index. Without an explicit credential index the test
+tries every enabled credential of the provider in order until one succeeds, so
+a rate-limited, expired or plan-limited credential does not label the model
+unavailable while another credential still serves it. Each attempt sends one
+tiny non-streaming chat request (`max_tokens` 16, 45-second total timeout), and
+the final result reports latency, a reply preview, the attempt count and the
+failure classification. The response includes a machine-readable `failure_kind`;
+model-unavailable is reported only when every attempted credential explicitly
+said so, and only those results are eligible for
+**停用测试中无法访问的模型（N）**. Rate limits, auth failures, timeouts, network
+errors, server failures and ambiguous responses stay classified as themselves
+and are excluded. Every model toggle and bulk or keep-only mutation persists
+immediately to `disabled_models` / `exclude_models` through CPA's hot reload;
+the undo action persists the exact previous state. Batch self-tests skip
+disabled models and disabled providers, run through the same
+authenticated management surface, and never persist or log credentials, prompts
+or replies.
 
 Use CPA's plugin store to install `omc-free-tier`, or call:
 

@@ -267,26 +267,51 @@ SenseNova API-key auth files as above.
 ## Management console
 
 The plugin registers an authenticated **OMC Free Tier 控制台** page in CPA's plugin
-pages sidebar (`/v0/resource/plugins/omc-free-tier/automation`). The page is a
-secret-free client over CPA's management APIs and provides:
+pages sidebar (`/v0/resource/plugins/omc-free-tier/automation`). The page contains no
+embedded accounts or secrets; it authenticates CPA's management APIs with the management
+key saved by the management panel or entered for the current browser session, and
+provides:
 
 - **Overview** — enabled-provider, valid-credential, available-model and automation
   summaries, provider cards with enable/disable switches and drill-down actions,
   and an attention list derived only from existing credential and run status.
 - **Providers** — one provider workspace with Credentials and Configuration panes.
-  Credentials covers OAuth sign-in for WorkBuddy, WorkBuddy AI, OpenCode Zen Free,
-  MiniMax Code China/Global and Google AI Studio, API-key/token forms for multiple
-  SenseNova and ModelScope credentials, and enable/disable, refresh and delete
-  actions. Configuration keeps provider-specific fields together and places the
-  shared provider model-prefix switch once.
+  Credentials covers OAuth sign-in for WorkBuddy, WorkBuddy AI, MiniMax Code
+  China/Global and Google AI Studio, API-key/token forms for multiple SenseNova
+  and ModelScope credentials, and enable/disable, refresh and delete actions.
+  The OpenCode Zen Free keyless credential comes from CPA's own plugin card and
+  has no add button on this page. Configuration keeps provider-specific fields
+  together and places the shared provider model-prefix switch once.
 - **Models** — inspect the known model catalogue for every provider and enable or
-  disable individual models or all models of a provider, with search, provider
-  filters and an “only disabled” filter. Changes save to
-  `disabled_models` / `exclude_models` through a sticky save bar and are applied
-  through CPA's hot reload.
+  disable individual models, with provider tabs, search, status filters and
+  advanced filters for reasoning, image input, context length, disabled reason
+  and test result. Checkboxes drive batch enable, disable, self-test and
+  keep-selected actions across filters, with provider-level tri-state selection
+  and a sticky action bar. A row-level **仅保留** action enables that model and
+  disables the provider's other enabled models in one step, while leaving other
+  providers, already-disabled models and provider switches untouched; a
+  selection-scoped equivalent is available only within one provider. Every
+  model toggle and bulk action persists immediately to `disabled_models` /
+  `exclude_models` and is applied through CPA's hot reload; an undo action
+  persists the exact previous state. Tests try every usable credential of the
+  provider in order until one succeeds, send one tiny non-streaming chat request
+  (`max_tokens` 16, 45-second total timeout) via
+  `POST /v0/management/plugins/omc-free-tier/models/test`, and report latency, a
+  reply preview, the attempt count and a classified failure reason. Only results
+  where every attempted credential explicitly reports the model unavailable are
+  eligible for disabling; a rate-limited or plan-limited credential never labels
+  the model unavailable on its own.
 - **Automation** — status summary plus Schedule, Managed accounts and Run history
   subpages, retaining manual run controls, expandable account details, result
   filtering and the run ledger.
+
+CPA's management APIs require the management key in `Authorization: Bearer ...` on every
+request; opening the page from the same-origin management panel does not replace it. When
+the page is opened from the management panel and the panel has saved its key with
+“remember password”, the console reuses that locally stored key. Otherwise it shows a
+key gate and keeps a manually entered key only in the current tab's `sessionStorage`.
+Public resources never embed accounts or secrets, and the console never writes the
+management key to logs.
 
 The console supports automatic, light and dark themes, remembers unsaved drafts
 across view changes, uses explicit confirmation dialogs for destructive actions,

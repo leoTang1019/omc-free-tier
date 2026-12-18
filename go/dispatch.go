@@ -13,7 +13,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-var pluginVersion = "0.12.0"
+var pluginVersion = "0.16.0"
 
 type rpcAuthStart struct {
 	pluginapi.AuthLoginStartRequest
@@ -473,6 +473,7 @@ func handleMethod(method string, raw []byte) (any, error) {
 				{"method": "POST", "path": "/plugins/" + pluginStoreID + "/sensenova/accounts", "description": "Save a SenseNova API key as a private auth file without echoing the key."},
 				{"method": "POST", "path": "/plugins/" + pluginStoreID + "/modelscope/accounts", "description": "Save a ModelScope access token as a private auth file without echoing the token."},
 				{"method": "GET", "path": "/plugins/" + pluginStoreID + "/models", "description": "Known models and provider/model enablement state for the management console."},
+				{"method": "POST", "path": "/plugins/" + pluginStoreID + "/models/test", "description": "Run one buffered chat completion against a single model, trying available credentials until one succeeds."},
 			},
 			"resources": []map[string]any{
 				{"path": "/" + pluginLogo, "menu": "", "description": "Plugin sticker mark: the plugin's face in a store."},
@@ -500,6 +501,9 @@ func handleMethod(method string, raw []byte) (any, error) {
 		}
 		if isConsoleManagementPath(r.Path) {
 			return handleConsoleManagement(r.ManagementRequest)
+		}
+		if isConsoleSelfTestPath(r.Path) {
+			return handleConsoleSelfTest(r.ManagementRequest, r.CallbackID)
 		}
 		if isSenseNovaManagementPath(r.Path) {
 			return handleSenseNovaAccountManagement(r.ManagementRequest)

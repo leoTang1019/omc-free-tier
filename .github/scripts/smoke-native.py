@@ -136,8 +136,9 @@ def smoke(library, version, descriptor):
             ("POST", f"/plugins/{PLUGIN_ID}/sensenova/accounts"),
             ("POST", f"/plugins/{PLUGIN_ID}/modelscope/accounts"),
             ("GET", f"/plugins/{PLUGIN_ID}/models"),
+            ("POST", f"/plugins/{PLUGIN_ID}/models/test"),
         ] or any(route.get("menu") for route in routes):
-            raise ValueError("native authenticated management routes must declare automation status and run endpoints")
+            raise ValueError("native authenticated management routes must declare automation status, run and model self-test endpoints")
         prefix = f"/v0/resource/plugins/{PLUGIN_ID}"
         assets = {name: ((ROOT / "go" / "assets" / name).read_bytes(), content_type) for name, content_type in ASSETS}
         assets["omc.json"] = (descriptor, "application/json; charset=utf-8")

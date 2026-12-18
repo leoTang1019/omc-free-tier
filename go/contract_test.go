@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
@@ -373,6 +374,107 @@ func TestManagementServesPublishedBytes(t *testing.T) {
 	}
 }
 
+func TestManagementConsoleAuthenticatesManagementRequests(t *testing.T) {
+	page := string(automationPageHTML)
+	for _, want := range []string{`id="keyGate"`, `id="keyForm"`, `id="keyInput"`, `id="appContent" hidden`} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("management page missing %q", want)
+		}
+	}
+	script := string(automationPageJS)
+	for _, want := range []string{
+		`var PANEL_STORE_KEY = "cli-proxy-auth";`,
+		`var OBF_SEED = "cli-proxy-api-webui::secure-storage";`,
+		`window.parent.localStorage`,
+		`headers["Authorization"] = "Bearer " + key;`,
+		`showGate(`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("management script missing %q", want)
+		}
+	}
+}
+
+func TestManagementConsoleModelNavigationTargetsModelsView(t *testing.T) {
+	script := string(automationPageJS)
+	if strings.Contains(script, `else if (view === "models") navigateRoute(routeFromState());`) {
+		t.Fatal("model navigation reuses the current view route instead of targeting the models view")
+	}
+	if !strings.Contains(script, `else if (view === "models") navigateRoute(modelRouteFromState());`) {
+		t.Fatal("model navigation does not target the models route")
+	}
+	start := strings.Index(script, "function modelRouteFromState() {")
+	if start < 0 {
+		t.Fatal("missing modelRouteFromState helper")
+	}
+	end := strings.Index(script[start:], "function routeFromState()")
+	if end < 0 {
+		t.Fatal("unterminated modelRouteFromState helper")
+	}
+	if body := script[start : start+end]; !strings.Contains(body, `view: "models"`) {
+		t.Fatalf("modelRouteFromState does not select the models view:\n%s", body)
+	}
+}
+
+func TestManagementConsoleModelSelectionAndKeepControls(t *testing.T) {
+	page := string(automationPageHTML)
+	for _, want := range []string{
+		`id="btnKeepSelected"`,
+		`id="btnDisableSelected"`,
+		`id="btnEnableSelected"`,
+		`id="btnTestSelected"`,
+		`复选框用于批量启用、停用、测试或仅保留`,
+		`模型开关与批量操作均立即生效`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("management page missing model selection control %q", want)
+		}
+	}
+	for _, stale := range []string{
+		`id="btnSaveModels"`,
+		`id="btnReloadModels"`,
+		`id="modelDirtyBar"`,
+		`所有修改保存后生效`,
+	} {
+		if strings.Contains(page, stale) {
+			t.Fatalf("management page still requires a second model save confirmation: %q", stale)
+		}
+	}
+	script := string(automationPageJS)
+	for _, want := range []string{
+		`function keepOnlyPlan(providerId, selectedModels)`,
+		`function keepProviderModels(providerId, selectedModels)`,
+		`function keepSelectedModels()`,
+		`function enableSelectedModels()`,
+		`function disableSelectedModels()`,
+		`function undoLastModelAction()`,
+		`function commitModelDraft(nextDraft, message, undoMessage)`,
+		`patchPluginConfig(modelConfigPatch(nextDraft))`,
+		`void commitModelDraft(nextDraft,`,
+		`pruneModelSelection();`,
+		`其中 " + hiddenSelected + " 个不在当前结果`,
+		`仅保留所选只能在单个厂商内使用`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("management script missing model selection behavior %q", want)
+		}
+	}
+	for _, stale := range []string{
+		`bulkSetProviderModels(`,
+		`参加批量测试`,
+		`启用当前结果（`,
+		`停用当前结果（`,
+		`finishModelMutation(`,
+		`saveModels(`,
+		`reloadModelDraft`,
+		`尚未保存`,
+	} {
+		if strings.Contains(script, stale) {
+			t.Fatalf("management script still contains retired model selection behavior %q", stale)
+		}
+	}
+}
+
 func TestManagementRejectsWritesAndUnknownPaths(t *testing.T) {
 	resp, _ := handleMethod("management.handle", mustJSON(t, map[string]any{"Method": http.MethodPost, "Path": resourcePrefix + "/workbuddy.svg"}))
 	if got := resp.(pluginapi.ManagementResponse); got.StatusCode != http.StatusMethodNotAllowed || got.Headers.Get("Allow") != http.MethodGet {
@@ -391,7 +493,7 @@ func TestManagementRejectsWritesAndUnknownPaths(t *testing.T) {
 func TestEmbeddedAssetsMatchPublishedOnes(t *testing.T) {
 	// The declaration is authored where the plugin embeds it; the three marks are
 	// published from assets/ and embedded from go/assets/.
-	for _, name := range []string{"logo.png", "workbuddy.svg", "codebuddy-color.svg", "zen.png", "sensenova.png", "modelscope.svg", "minimax.png", "aistudio.svg"} {
+	for _, name := range []string{"logo.png", "workbuddy.svg", "codebuddy-color.svg", "zen.png", "sensenova.png", "modelscope.svg", "minimax.png", "aistudio.svg", "automation-ui.html", "automation-ui.js"} {
 		published, err := os.ReadFile("../assets/" + name)
 		if err != nil {
 			t.Fatal(err)
