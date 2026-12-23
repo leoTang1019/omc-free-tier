@@ -75,14 +75,26 @@ WorkBuddy 分为两个版本，它们是不同主机上的不同账号。两者�
   发往上游时保留目录中的原始模型 key。
 - OpenAI 对话补全支持流式、聚合后的非流式、tool calls、reasoning、图片输入和 usage。插件会
   补上 WorkBuddy 需要的请求形态：`max_tokens`、`system`、默认 system 消息、`reasoning`，
-  以及客户端未指定时的模型默认推理档位。
+  以及客户端未指定时的模型默认推理档位；显式指定但模型不支持的档位就近映射到受支持的正档
+  （同距优先模型默认档）。出站消息形状、工具 JSON Schema 与工具/结果配对会在发送前预清洗，
+  减少 `11101`/`11129`/`11133`/`11148`；目录中的非对话模型会被过滤。正文开头泄漏的
+  `<think:SUF>` 内联思考会归入推理字段；设 `tool_markup_repair: true` 可额外启用将泄漏的
+  DSML 工具标记还原为结构化 `tool_calls`。
 - 支持[执行器计量](docs/USAGE.md#execution-details)的宿主会在用量事件中收到 WorkBuddy
   上游回报的单次积分消耗。
 - 配额按套餐积分、额外积分、账号总计和预付费余额标准化，重置时间取自资源包清单。
 - WorkBuddy 以套餐不含该模型为由拒绝的模型，会从该凭证列表中隐藏十二小时。
-- 可选的云服务器端自动化默认关闭：按凭证定时执行每日签到、任务中心自动接单/领奖和成长
-  中心福利，支持失败退避、启动补跑以及与宿主共享单飞的 refresh token 轮换，并由插件的
-  多提供商控制台统一管理。详见 [docs/AUTOMATION.md](docs/AUTOMATION.md)。
+- 凭证上的 `proxy_url`（支持 `http`、`https`、`socks5`、`socks5h`，或 `direct`/`none`
+  显式直连）统一作用于聊天、模型发现、配额查询、token 刷新与 WorkBuddy 自动化；未配置
+  的凭证继续使用 CPA 宿主 HTTP 通道（自动化则沿用标准环境变量代理）。
+- `11140` 按文案精确分野而非一律封号：命中真实账号风控限制时立即停手不换号，并按站点
+  触发带退避的连坐暂停（上限受 `risk_control.restriction_hold_seconds` 约束）；模型限流
+  与内容审核拦截保持模型级或请求级处理。未收到 `finish_reason` 或 `[DONE]` 就结束的流按
+  `stream_truncated` 失败处理，不冷却凭证也不换号重放。
+- 可选的云服务器端自动化默认关闭：为中国版与 WorkBuddy AI 个人账号定时执行每日签到，
+  并为中国版个人账号执行任务中心自动接单/领奖和成长中心福利，支持失败退避、启动补跑
+  以及与宿主共享单飞的 refresh token 轮换，由插件的多提供商控制台统一管理。详见
+  [docs/AUTOMATION.md](docs/AUTOMATION.md)。
 
 ## MiniMax Code
 
@@ -226,7 +238,9 @@ OpenCode Zen Free / Google AI Studio 的 OAuth 卡片，并按上文添加 Sense
 一次，所有数据与操作都通过 CPA 受认证管理接口完成：
 
 - **概览**：展示启用供应商数、有效凭证数、可用模型数和自动化状态；供应商卡片提供启停、
-  凭证数、模型数与快捷入口，仅根据现有凭证状态和运行记录显示需要关注的事项。
+  凭证数、模型数与快捷入口；关注列表整合凭证、运行记录、上游劣化与插件本地风控暂停提示。
+  运行观测面板展示近 5 分钟慢 TTFB / 5xx 劣化摘要、本地暂停（可一键解除）、模型 24h 窗口利用率、
+  `/v3/config` 目录变更摘要与仅含元数据的最近请求（不含提示词/回复，自测流量不计入）。
 - **供应商**：按供应商集中管理「凭证」和「配置」。凭证页支持 WorkBuddy、WorkBuddy AI、
   MiniMax Code 中国版/国际版和 Google AI Studio 的 OAuth 添加流程，多次提交不同
   SenseNova API Key 或 ModelScope 访问令牌，以及凭证启停、刷新和删除；OpenCode Zen
@@ -243,7 +257,8 @@ OpenCode Zen Free / Google AI Studio 的 OAuth 卡片，并按上文添加 Sense
    `POST /v0/management/plugins/omc-free-tier/models/test` 发送一次 `max_tokens=16`
    的非流式小请求（总超时 45 秒），展示时延、回复预览、尝试凭证数和分类后的失败原因；
    只有全部已尝试凭证都明确判定模型不可用时才可一键停用，限流、鉴权、超时、网络和
-   不确定错误不会误禁用。
+  不确定错误不会误禁用。`ModelRateLimitCap` 付费变体带“付费变体”徽标并标明对应免费模型，
+  绝不自动改道到付费模型；“查询繁忙度”按钮拉取只读中国版 `/v2/chat/busy` 徽标，不影响选号或冷却。
 - **自动化**：状态摘要加「调度 / 托管账号 / 运行记录」三个子页，保留手动运行、账号详情、
   结果筛选与执行记录。
 
@@ -278,9 +293,11 @@ WorkBuddy、WorkBuddy AI、MiniMax Code、SenseNova、ModelScope 和 Google AI S
 | `cli_version` | string | `2.185.0` | WorkBuddy 中国版客户端在 `User-Agent` 中声明的 CLI 版本 |
 | `intl_app_version` | string | `5.12.5` | WorkBuddy AI 客户端在 `User-Agent` 中声明的桌面端版本 |
 | `intl_cli_version` | string | `2.181.0` | WorkBuddy AI 客户端在 `User-Agent` 中声明的 CLI 版本 |
-| `risk_control` | object | 关闭 | 可选 WorkBuddy RPM/TPM/请求抖动/全局并发准入限制；插件本地限制不会冷却凭证 |
+| `risk_control` | object | 关闭 | WorkBuddy RPM/TPM/请求抖动/全局并发准入限制（`enabled` 默认关闭，插件本地限制不会冷却凭证）及 `restriction_hold_seconds`（默认 `1800` 秒，设为 `0` 关闭跨账号 `11140` 站点连坐暂停） |
 | `exclude_models` | array | `[]` | WorkBuddy 永不发布的模型 ID |
-| `sanitize_fingerprints` | boolean | `true` | 清洗会触发 WorkBuddy `11128` 的已知编码代理指纹模板 |
+| `sanitize_fingerprints` | boolean | `true` | 清洗会触发 WorkBuddy `11128` 的已知 Claude Code、Codex 与 DeepSeek Harness 指纹模板 |
+| `tool_markup_repair` | boolean | `false` | 可选开启将正文里泄漏的 DSML 工具调用标记还原为结构化 `tool_calls`，不覆盖真实工具调用 |
+| `model_quota_skip_percent` | integer | `0` | 当凭证的 `usage.quota` 24h 窗口达到该百分比时本地停车到 `reset_at`（`0` 关闭，`1–100` 开启）；只回模型级 429，不罚整号 |
 | `provider_model_prefix` | boolean | `true` | 给对外发布的模型 ID 和显示名加上供应商标识（如 `workbuddy-ai/glm-5.3`、`WorkBuddy AI · GLM-5.3`）；设为 `false` 可保留无前缀的旧 ID 与名称 |
 | `disabled_providers` | array | `[]` | 在路由层停用的供应商实例：`workbuddy`、`workbuddy-ai`、`sensenova`、`modelscope`、`opencode-zen-free`、`minimax-code`、`aistudio2api` |
 | `disabled_models` | array | `[]` | 在路由层停用的模型，格式为 `provider:model`，模型部分使用不带供应商前缀的原始目录 ID（例如 `sensenova:glm-5.3`，不受 `provider_model_prefix` 影响） |

@@ -137,8 +137,11 @@ def smoke(library, version, descriptor):
             ("POST", f"/plugins/{PLUGIN_ID}/modelscope/accounts"),
             ("GET", f"/plugins/{PLUGIN_ID}/models"),
             ("POST", f"/plugins/{PLUGIN_ID}/models/test"),
+            ("POST", f"/plugins/{PLUGIN_ID}/models/busy"),
+            ("GET", f"/plugins/{PLUGIN_ID}/observability"),
+            ("POST", f"/plugins/{PLUGIN_ID}/observability/release-restriction"),
         ] or any(route.get("menu") for route in routes):
-            raise ValueError("native authenticated management routes must declare automation status, run and model self-test endpoints")
+            raise ValueError("native authenticated management routes must declare the expected automation, account, model and observability endpoints")
         prefix = f"/v0/resource/plugins/{PLUGIN_ID}"
         assets = {name: ((ROOT / "go" / "assets" / name).read_bytes(), content_type) for name, content_type in ASSETS}
         assets["omc.json"] = (descriptor, "application/json; charset=utf-8")

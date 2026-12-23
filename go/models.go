@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
@@ -68,25 +69,27 @@ var aiFallbackCatalogue = []workbuddyModelSeed{
 
 // workbuddyModel is one normalized listing entry.
 type workbuddyModel struct {
-	Key     string
-	Name    string
-	Context int64
-	Output  int64
-	Images  bool
-	Efforts []string
-	Default string
+	Key           string
+	Name          string
+	Context       int64
+	Output        int64
+	Images        bool
+	Efforts       []string
+	Default       string
+	PaidVariantOf string
 }
 
 // configEntry is one model of WorkBuddy's product config, in the shape its own
 // client reads.
 type configEntry struct {
-	ID                string `json:"id"`
-	Name              string `json:"name"`
-	MaxInputTokens    int64  `json:"maxInputTokens"`
-	MaxOutputTokens   int64  `json:"maxOutputTokens"`
-	SupportsImages    bool   `json:"supportsImages"`
-	SupportsReasoning bool   `json:"supportsReasoning"`
-	OnlyReasoning     bool   `json:"onlyReasoning"`
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	MaxInputTokens    int64    `json:"maxInputTokens"`
+	MaxOutputTokens   int64    `json:"maxOutputTokens"`
+	SupportsImages    bool     `json:"supportsImages"`
+	SupportsReasoning bool     `json:"supportsReasoning"`
+	OnlyReasoning     bool     `json:"onlyReasoning"`
+	Tags              []string `json:"tags"`
 	Reasoning         *struct {
 		SupportedEfforts   []string `json:"supportedEfforts"`
 		Effort             string   `json:"effort"`
@@ -100,7 +103,15 @@ type productConfig struct {
 		Name   string   `json:"name"`
 		Models []string `json:"models"`
 	} `json:"agents"`
-	Models []configEntry `json:"models"`
+	Models                []configEntry `json:"models"`
+	ProductFeaturesConfig struct {
+		ModelRateLimitCap struct {
+			Lines []struct {
+				FreeID string `json:"freeId"`
+				PaidID string `json:"paidId"`
+			} `json:"lines"`
+		} `json:"ModelRateLimitCap"`
+	} `json:"productFeaturesConfig"`
 }
 
 // effortOrder is the reasoning levels in the order a client should show them.
@@ -238,15 +249,26 @@ func parseConfig(body []byte) ([]workbuddyModel, error) {
 	for _, m := range cfg.Models {
 		byID[m.ID] = m
 	}
+	paidMap := map[string]string{}
+	for _, line := range cfg.ProductFeaturesConfig.ModelRateLimitCap.Lines {
+		freeID, paidID := strings.TrimSpace(line.FreeID), strings.TrimSpace(line.PaidID)
+		if freeID != "" && paidID != "" && freeID != paidID {
+			paidMap[paidID] = freeID
+		}
+	}
 	out := make([]workbuddyModel, 0, len(ids))
 	first := make(map[string]string, len(ids))
+	seenKeys := map[string]bool{}
 	for _, id := range ids {
 		id = strings.TrimSpace(id)
 		if id == "" {
 			continue
 		}
 		d := byID[id]
-		m := workbuddyModel{Key: id, Name: firstNonEmpty(d.Name, id), Context: d.MaxInputTokens, Output: d.MaxOutputTokens, Images: d.SupportsImages}
+		if nonChatModelEntry(id, d) {
+			continue
+		}
+		m := workbuddyModel{Key: id, Name: firstNonEmpty(d.Name, id), Context: d.MaxInputTokens, Output: d.MaxOutputTokens, Images: d.SupportsImages, PaidVariantOf: paidMap[id]}
 		m.Efforts, m.Default = effortsOf(d)
 		// Two entries the config names alike (deepseek-v4.1-flash and its -sg
 		// variant are both "Deepseek-V4.1-Flash") are told apart by their id.
@@ -264,11 +286,55 @@ func parseConfig(body []byte) ([]workbuddyModel, error) {
 			first[m.Name] = m.Key
 		}
 		out = append(out, m)
+		seenKeys[strings.ToLower(m.Key)] = true
+	}
+	// Paid variants that exist in cfg.Models but were omitted from cli.models
+	// are listed explicitly so callers can opt into them by name. Never routed
+	// to automatically from a free model.
+	var extraPaid []string
+	for paidID := range paidMap {
+		if !seenKeys[strings.ToLower(paidID)] {
+			if _, exists := byID[paidID]; exists {
+				extraPaid = append(extraPaid, paidID)
+			}
+		}
+	}
+	sort.Strings(extraPaid)
+	for _, id := range extraPaid {
+		d := byID[id]
+		if nonChatModelEntry(id, d) {
+			continue
+		}
+		m := workbuddyModel{Key: id, Name: firstNonEmpty(d.Name, id) + " (付费)", Context: d.MaxInputTokens, Output: d.MaxOutputTokens, Images: d.SupportsImages, PaidVariantOf: paidMap[id]}
+		m.Efforts, m.Default = effortsOf(d)
+		out = append(out, m)
 	}
 	if len(out) == 0 {
 		return nil, errors.New("WorkBuddy's product config lists no usable model")
 	}
 	return out, nil
+}
+
+// nonChatModelEntry drops completion/embedding-only, tiny-output and media
+// generation entries that upstream registers separately and refuses on chat
+// with 11102 even if an agent list references them.
+func nonChatModelEntry(id string, d configEntry) bool {
+	key := strings.ToLower(strings.TrimSpace(id))
+	for _, prefix := range []string{"nes-", "completion-", "codewise-"} {
+		if strings.HasPrefix(key, prefix) {
+			return true
+		}
+	}
+	if d.MaxOutputTokens > 0 && d.MaxOutputTokens <= 256 {
+		return true
+	}
+	for _, tag := range d.Tags {
+		switch strings.ToLower(strings.TrimSpace(tag)) {
+		case "text-to-image", "image-to-image", "text-to-video", "image-to-video":
+			return true
+		}
+	}
+	return false
 }
 
 type listingCacheEntry struct {
@@ -333,7 +399,12 @@ func readListing(sender httpSender, c credential, spec siteSpec) ([]workbuddyMod
 	if err != nil {
 		return nil, fmt.Errorf("%s model config: %s", spec.Name, readableFailure(err))
 	}
-	return usableModels(spec, raw)
+	models, err := usableModels(spec, raw)
+	if err != nil {
+		return nil, err
+	}
+	recordCatalogSnapshot(c.Site, models)
+	return models, nil
 }
 
 // usableModels drops what this executor cannot serve: models the China build
@@ -411,7 +482,13 @@ func modelInfo(m workbuddyModel) pluginapi.ModelInfo {
 		info.SupportedInputModalities = []string{"text", "image"}
 	}
 	if len(m.Efforts) > 0 {
-		info.Thinking = &pluginapi.ThinkingSupport{Levels: append([]string(nil), m.Efforts...)}
+		info.Thinking = &pluginapi.ThinkingSupport{
+			Levels:      append([]string(nil), m.Efforts...),
+			ZeroAllowed: contains(m.Efforts, "none") || contains(m.Efforts, "off"),
+		}
+	}
+	if m.PaidVariantOf != "" {
+		info.Description = "Paid variant of " + m.PaidVariantOf + "; uses credits after the free window is exhausted and is never selected automatically."
 	}
 	return info
 }
@@ -469,6 +546,12 @@ func modelsForAuth(req pluginapi.AuthModelRequest, sender httpSender) (pluginapi
 	if providerDisabled(c.Site) {
 		return pluginapi.ModelResponse{Provider: credentialProvider, Models: []pluginapi.ModelInfo{}}, nil
 	}
+	route, routeErr := resolveProxyRoute(req.StorageJSON, req.Metadata)
+	if routeErr != nil {
+		return pluginapi.ModelResponse{}, pluginabi.NewError(pluginabi.ErrorCodeRequestScoped,
+			"WorkBuddy proxy_url is invalid or uses an unsupported scheme (supported: http, https, socks5, socks5h, direct)", http.StatusBadRequest)
+	}
+	sender = senderForProxy(sender, route)
 	return modelResponse(c.Site, fetchListing(sender, c, spec, false)), nil
 }
 

@@ -4,6 +4,9 @@
   var MGMT = "/v0/management/plugins/omc-free-tier/automation";
   var MODELS_PATH = "/v0/management/plugins/omc-free-tier/models";
   var MODELS_TEST_PATH = "/v0/management/plugins/omc-free-tier/models/test";
+  var MODELS_BUSY_PATH = "/v0/management/plugins/omc-free-tier/models/busy";
+  var OBSERVABILITY_PATH = "/v0/management/plugins/omc-free-tier/observability";
+  var OBSERVABILITY_RELEASE_PATH = "/v0/management/plugins/omc-free-tier/observability/release-restriction";
   var SENSENOVA_ACCOUNTS_PATH = "/v0/management/plugins/omc-free-tier/sensenova/accounts";
   var MODELSCOPE_ACCOUNTS_PATH = "/v0/management/plugins/omc-free-tier/modelscope/accounts";
   var CREDENTIALS_PATH = "/v8/management/credentials";
@@ -39,7 +42,7 @@
       auth: "oauth",
       authLabel: "OAuth 登录",
       multi: true,
-      description: "国际版 OAuth 授权，支持添加多个账号；没有个人签到与成长体系。"
+      description: "国际版 OAuth 授权，支持添加多个账号；个人账号支持每日签到领积分。"
     },
     "sensenova": {
       id: "sensenova",
@@ -136,6 +139,10 @@
     modelTestStopRequested: false,
     modelTestResults: {},
     modelTestRun: null,
+    modelBusy: null,
+    modelBusyLoading: false,
+    observability: null,
+    observabilityLoading: false,
     modelUndo: null,
     runResultFilter: "all",
     busy: false,
@@ -781,12 +788,16 @@
       if (seq !== state.requestSeq) return false;
       var modelsDoc = await mgmtFetch(MODELS_PATH);
       if (seq !== state.requestSeq) return false;
+      var observabilityDoc = null;
+      try { observabilityDoc = await mgmtFetch(OBSERVABILITY_PATH); } catch (obsErr) { if (obsErr instanceof AuthError) throw obsErr; }
+      if (seq !== state.requestSeq) return false;
 
       state.credentials = normalizeCredentials(credentialsDoc);
       state.cfg = cfgDoc && typeof cfgDoc === "object" ? cfgDoc : {};
       state.autoCfg = state.cfg.automation && typeof state.cfg.automation === "object" ? state.cfg.automation : null;
       state.data = autoStatus || null;
       state.modelCatalog = (modelsDoc && Array.isArray(modelsDoc.providers)) ? modelsDoc.providers : [];
+      state.observability = observabilityDoc || null;
 
       if (!state.dirty) initDraft();
       if (!state.settingsDirty) initSettingsDraft();
@@ -1359,6 +1370,25 @@
         run: function () { navigateRoute({ view: "automation", automationTab: "runs" }); }
       });
     }
+    if (state.observability && state.observability.health && state.observability.health.degraded) {
+      items.push({
+        severity: "warn",
+        text: "近 5 分钟 WorkBuddy 上游疑似劣化：慢响应或 5xx 占比升高",
+        action: "查看观测",
+        run: function () {
+          var panel = $("overviewObservabilityPanel");
+          if (panel && panel.scrollIntoView) panel.scrollIntoView({ behavior: "smooth" });
+        }
+      });
+    }
+    if (state.observability && state.observability.restrictions && (state.observability.restrictions.site_holds || []).length) {
+      items.push({
+        severity: "warn",
+        text: "11140 风控连坐保护暂停中（插件本地保护，非 CPA 封号）",
+        action: "解除暂停",
+        run: function () { releaseRestrictionHolds(); }
+      });
+    }
     if (!items.length) {
       root.hidden = true;
       return;
@@ -1366,7 +1396,7 @@
     root.hidden = false;
     root.appendChild(el("h2", { text: "需要关注" }));
     var list = el("div", { class: "attention-list" });
-    items.slice(0, 6).forEach(function (item) {
+    items.slice(0, 8).forEach(function (item) {
       list.appendChild(el("div", { class: "attention-item" },
         el("span", {}, el("strong", { class: "badge " + (item.severity === "err" ? "badge-failed" : "badge-partial"), text: item.severity === "err" ? "异常" : "提醒" }), item.text),
         el("button", { class: "btn btn-secondary btn-sm", type: "button", onclick: item.run }, item.action)
@@ -1454,11 +1484,161 @@
     if (title) title.textContent = meta.name + " 凭证";
   }
 
+  function busyLevelMeta(level) {
+    switch (lower(level)) {
+      case "idle": return { text: "空闲", cls: "badge-ok" };
+      case "normal": return { text: "正常", cls: "badge-none" };
+      case "busy": return { text: "繁忙", cls: "badge-partial" };
+      case "congested": return { text: "拥堵", cls: "badge-partial" };
+      case "unavailable": return { text: "不可用", cls: "badge-failed" };
+      case "unknown": return { text: "繁忙度未知", cls: "badge-none" };
+      default: return null;
+    }
+  }
+
+  function pctText(ratio) {
+    return Math.round((Number(ratio) || 0) * 100) + "%";
+  }
+
+  async function refreshObservability(silent) {
+    if (state.observabilityLoading) return false;
+    state.observabilityLoading = true;
+    try {
+      state.observability = await mgmtFetch(OBSERVABILITY_PATH);
+      renderOverview();
+      return true;
+    } catch (err) {
+      if (err instanceof AuthError) { handleAuthLost(err.message); return false; }
+      if (!silent) showBanner("err", "观测数据读取失败：" + (err.message || "未知错误"));
+      return false;
+    } finally {
+      state.observabilityLoading = false;
+    }
+  }
+
+  async function releaseRestrictionHolds() {
+    if (state.observabilityLoading) return;
+    state.observabilityLoading = true;
+    try {
+      state.observability = await mgmtFetch(OBSERVABILITY_RELEASE_PATH, { method: "POST", body: "{}" });
+      showToast("ok", "已解除插件本地的风控暂停与账号限制冷却");
+      renderOverview();
+    } catch (err) {
+      if (err instanceof AuthError) { handleAuthLost(err.message); return; }
+      showBanner("err", "解除暂停失败：" + (err.message || "未知错误"));
+    } finally {
+      state.observabilityLoading = false;
+      renderOverviewObservability();
+    }
+  }
+
+  async function queryModelBusy(force) {
+    if (state.modelBusyLoading) return;
+    state.modelBusyLoading = true;
+    renderModels();
+    try {
+      state.modelBusy = await mgmtFetch(MODELS_BUSY_PATH, { method: "POST", body: JSON.stringify({ fresh: !!force }) });
+      if (state.modelBusy && state.modelBusy.unsupported) showBanner("warn", "上游 /v2/chat/busy 未开放（404），本进程后续不再重复探测");
+    } catch (err) {
+      if (err instanceof AuthError) { handleAuthLost(err.message); return; }
+      showBanner("err", "繁忙度查询失败：" + (err.message || "未知错误"));
+    } finally {
+      state.modelBusyLoading = false;
+      renderModels();
+    }
+  }
+
+  function obsSectionTitle(text) {
+    return el("div", { class: "model-group-title" }, el("strong", { text: text }));
+  }
+
+  function renderOverviewObservability() {
+    var root = $("overviewObservability");
+    if (!root) return;
+    clear(root);
+    var doc = state.observability;
+    if (!doc || typeof doc !== "object") {
+      root.appendChild(el("div", { class: "empty", text: "暂无观测数据（点击“刷新观测”重试）。" }));
+      return;
+    }
+    var health = doc.health || {};
+    var summaryLine = el("div", { class: "model-badges" },
+      el("span", { class: "badge " + (health.degraded ? "badge-partial" : "badge-ok"), text: health.degraded ? "上游疑似劣化" : (health.samples < (health.min_samples || 10) ? "样本积累中" : "上游延迟正常") }),
+      el("span", { class: "badge badge-none", text: "近 " + (health.window_seconds || 300) + "s 样本 " + (health.samples || 0) }),
+      el("span", { class: "badge badge-none", text: "慢 TTFB(≥8s) " + pctText(health.slow_ratio) + "（" + (health.slow || 0) + "）" }),
+      el("span", { class: "badge badge-none", text: "5xx " + pctText(health.fail_ratio) + "（" + (health.fails_5xx || 0) + "）" })
+    );
+    root.appendChild(summaryLine);
+
+    var restrictions = doc.restrictions || {};
+    var holds = restrictions.site_holds || [];
+    if (holds.length || restrictions.account_cooldowns) {
+      var holdNames = holds.map(function (h) { return h.site + " 剩余 " + h.remaining_seconds + "s"; }).join("，");
+      root.appendChild(el("div", { class: "attention-list" },
+        el("div", { class: "attention-item" },
+          el("span", {}, el("strong", { class: "badge badge-partial", text: "风控保护" }),
+            (holdNames ? "站点暂停：" + holdNames : "") + (restrictions.account_cooldowns ? " · 单账号冷却 " + restrictions.account_cooldowns + " 个" : "")),
+          el("button", { class: "btn btn-secondary btn-sm", type: "button", disabled: state.observabilityLoading, onclick: function () { releaseRestrictionHolds(); } }, "解除暂停")
+        )
+      ));
+    }
+
+    root.appendChild(obsSectionTitle("模型 24h 免费窗口利用率（usage.quota）"));
+    var windows = (doc.model_windows || []).slice(0, 8);
+    if (!windows.length) {
+      root.appendChild(el("div", { class: "hint", text: "暂无窗口数据：发生免费/促销模型请求后自动记录。" }));
+    } else {
+      var skipPct = (doc.settings && doc.settings.model_quota_skip_percent) || 0;
+      root.appendChild(el("div", { class: "hint", text: skipPct > 0 ? "本地避让已开启：达到 " + skipPct + "% 的模型窗口会暂停到重置点。" : "本地阈值避让未开启（model_quota_skip_percent=0），此处仅作观测。" }));
+      var wList = el("div", { class: "attention-list" });
+      windows.forEach(function (w) {
+        wList.appendChild(el("div", { class: "attention-item" },
+          el("span", {}, el("strong", { text: (w.label || "凭证") + " · " + w.model }), " · 已用 " + w.percent + "% · 重置 " + fmtClock(w.reset_at)),
+          el("span", { class: "badge " + (w.percent >= 90 ? "badge-partial" : "badge-none"), text: w.percent + "%" })
+        ));
+      });
+      root.appendChild(wList);
+    }
+
+    root.appendChild(obsSectionTitle("目录变更摘要（对比历次 /v3/config）"));
+    var changes = (doc.catalog_changes || []).slice(0, 8);
+    if (!changes.length) {
+      root.appendChild(el("div", { class: "hint", text: "尚未检测到模型目录新增、下架或能力变动。" }));
+    } else {
+      var cList = el("div", { class: "attention-list" });
+      var kindLabel = { added: "新增", removed: "下架", changed: "变动" };
+      changes.forEach(function (c) {
+        cList.appendChild(el("div", { class: "attention-item" },
+          el("span", {}, el("strong", { class: "badge " + (c.kind === "removed" ? "badge-partial" : "badge-none"), text: kindLabel[c.kind] || c.kind }),
+            (c.site || "") + " · " + (c.model || "") + (c.detail ? " · " + c.detail : "")),
+          el("span", { class: "hint", text: fmtClock(c.detected_at) })
+        ));
+      });
+      root.appendChild(cList);
+    }
+
+    root.appendChild(obsSectionTitle("最近请求（仅元数据）"));
+    var recent = (doc.recent || []).slice(0, 15);
+    if (!recent.length) {
+      root.appendChild(el("div", { class: "hint", text: "暂无 WorkBuddy 请求记录。" }));
+    } else {
+      var rList = el("div", { class: "attention-list" });
+      recent.forEach(function (r) {
+        var timing = r.stream && r.ttfb_ms ? ("TTFB " + r.ttfb_ms + "ms") : ("耗时 " + r.duration_ms + "ms");
+        rList.appendChild(el("div", { class: "attention-item" },
+          el("span", {}, el("strong", { text: r.model || "-" }), " · " + (r.credential_label || "凭证") + (r.stream ? " · 流式" : " · 非流式") + " · " + timing + (r.failure_kind ? " · " + r.failure_kind : "")),
+          el("span", { class: "badge " + (r.ok ? "badge-ok" : "badge-failed"), text: String(r.status || "-") })
+        ));
+      });
+      root.appendChild(rList);
+    }
+  }
   function renderOverview() {
     renderOverviewStats();
     renderOverviewAttention();
     renderProviderCards();
     renderOverviewAutomation();
+    renderOverviewObservability();
   }
 
   async function toggleProvider(providerId, enabled) {
@@ -2718,6 +2898,12 @@
 
   function renderModels() {
     if (!$("modelList")) return;
+    var busyHint = $("modelBusyHint");
+    if (busyHint) {
+      busyHint.textContent = state.modelBusyLoading ? "正在查询繁忙度…" : (state.modelBusy && state.modelBusy.fetched_at ? "繁忙度更新于 " + fmtClock(state.modelBusy.fetched_at * 1000) : "");
+    }
+    var busyBtn = $("btnModelBusy");
+    if (busyBtn) busyBtn.disabled = state.modelBusyLoading;
     syncModelFilterControls();
     renderModelFilters();
     renderModelStatusTabs();
@@ -2761,6 +2947,11 @@
         if (ctx) badges.push(el("span", { class: "badge badge-none", text: ctx }));
         if (model.reasoning) badges.push(el("span", { class: "badge badge-none", text: "推理" }));
         if (model.supports_images) badges.push(el("span", { class: "badge badge-none", text: "图片" }));
+        if (model.paid_variant_of) badges.push(el("span", { class: "badge badge-partial", text: "付费变体", title: "对应免费模型：" + model.paid_variant_of + "。免费额度用完后按积分使用，插件不会自动改道。" }));
+        if (providerId === "workbuddy" && state.modelBusy && state.modelBusy.levels) {
+          var bm = busyLevelMeta(state.modelBusy.levels[lower(model.id)]);
+          if (bm) badges.push(el("span", { class: "badge " + bm.cls, text: "繁忙度·" + bm.text, title: "只读 /v2/chat/busy 观测，不参与选号或冷却" }));
+        }
         reasons.forEach(function (reason) { badges.push(el("span", { class: "badge badge-partial", text: reason })); });
         var toggle = makeSwitch(!disabled, "启用或停用模型 " + model.id, function (checked) {
           setModelDisabled(providerId, model.id, !checked);
@@ -3714,6 +3905,11 @@
         if (ok) showBanner("ok", "状态已刷新");
       });
     }
+
+    var btnModelBusy = $("btnModelBusy");
+    if (btnModelBusy) btnModelBusy.addEventListener("click", function () { queryModelBusy(true); });
+    var btnObsRefresh = $("btnRefreshObservability");
+    if (btnObsRefresh) btnObsRefresh.addEventListener("click", function () { refreshObservability(false); });
 
     var providerTabs = $("providerTabs");
     if (providerTabs) {

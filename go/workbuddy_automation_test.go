@@ -249,9 +249,191 @@ func TestWorkBuddyCheckinIdempotentAndSkips(t *testing.T) {
 		t.Fatalf("enterprise skip result=%+v err=%v requests=%d", res, err, len(skipTransport.requests()))
 	}
 	ai := wbCredJSON(t, siteWorkBuddyAI, "www.workbuddy.ai", now.Add(time.Hour), nil)
-	res, err, _ = runWBJob(t, ai, nil, wbJobCheckin, now, skipTransport)
-	if err != nil || res.Status != automation.StatusSkipped || len(skipTransport.requests()) != 0 {
-		t.Fatalf("AI skip result=%+v err=%v requests=%d", res, err, len(skipTransport.requests()))
+	for _, jobID := range []string{wbJobTasks, wbJobGrowth} {
+		res, err, _ = runWBJob(t, ai, nil, jobID, now, skipTransport)
+		if err != nil || res.Status != automation.StatusSkipped || len(skipTransport.requests()) != 0 {
+			t.Fatalf("AI %s skip result=%+v err=%v requests=%d", jobID, res, err, len(skipTransport.requests()))
+		}
+	}
+}
+
+func TestWorkBuddyAICheckinClaimsAndReadsBack(t *testing.T) {
+	now := time.Date(2026, 12, 23, 9, 0, 0, 0, time.FixedZone("CST", 8*3600))
+	raw := wbCredJSON(t, siteWorkBuddyAI, "www.workbuddy.ai", now.Add(24*time.Hour), nil)
+	statusCalls := 0
+	transport := &wbTestTransport{route: func(req wbRecordedRequest) (int, string) {
+		switch req.Path {
+		case wbCheckinStatusPath:
+			statusCalls++
+			if statusCalls == 1 {
+				return 200, `{"code":0,"data":{"active":true,"today_checked_in":false,"streakDays":1,"dailyCredit":100}}`
+			}
+			return 200, `{"code":0,"data":{"active":true,"todayCheckedIn":true,"streakDays":2,"totalCredits":1250}}`
+		case wbCheckinClaimPath:
+			return 200, `{"code":0,"data":{"todayCredit":100,"streakDays":2}}`
+		}
+		t.Errorf("unexpected request %s %s %s", req.Method, req.Host, req.Path)
+		return 500, `{}`
+	}}
+	res, err, saved := runWBJob(t, raw, nil, wbJobCheckin, now, transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != automation.StatusOK || res.Credits != 100 || !strings.Contains(res.Summary, "+100 积分") || !strings.Contains(res.Summary, "连续 2 天") {
+		t.Fatalf("result = %+v", res)
+	}
+	if len(saved) != 0 {
+		t.Fatalf("unexpected credential rewrite: %d", len(saved))
+	}
+	reqs := transport.requests()
+	if len(reqs) != 3 {
+		t.Fatalf("requests = %d: %+v", len(reqs), reqs)
+	}
+	for _, req := range reqs {
+		if req.Host != "www.workbuddy.ai" {
+			t.Errorf("checkin host = %q", req.Host)
+		}
+		if req.Header.Get("Authorization") != "Bearer access-old" || req.Header.Get("X-User-Id") != "u-1" || req.Header.Get("X-Domain") != "www.workbuddy.ai" {
+			t.Errorf("identity headers = %v", req.Header)
+		}
+		if req.Header.Get("Origin") != "https://www.workbuddy.ai" || req.Header.Get("Referer") != "https://www.workbuddy.ai/" || req.Header.Get("X-CodeBuddy-Request") != "1" {
+			t.Errorf("web billing headers = %v", req.Header)
+		}
+	}
+	details := res.Details.(map[string]any)
+	if details["credits_gained"] != int64(100) || details["total_credits"] != int64(1250) {
+		t.Fatalf("details = %+v", details)
+	}
+}
+
+func TestWorkBuddyAICheckinFallbackDomainAndDelayedCredit(t *testing.T) {
+	now := time.Date(2026, 12, 23, 9, 0, 0, 0, time.FixedZone("CST", 8*3600))
+	raw := wbCredJSON(t, siteWorkBuddyAI, "codebuddy.ai", now.Add(24*time.Hour), nil)
+	statusCalls := 0
+	transport := &wbTestTransport{route: func(req wbRecordedRequest) (int, string) {
+		switch req.Path {
+		case wbCheckinStatusPath:
+			return 404, `{"code":404,"msg":"not found"}`
+		case "/billing/meter/checkin-activity-status":
+			statusCalls++
+			if statusCalls == 1 {
+				return 200, `{"code":0,"data":{"active":true,"today_checked_in":false}}`
+			}
+			return 200, `{"code":0,"data":{"active":true,"today_checked_in":true,"streak_days":3,"total_credits":800}}`
+		case wbCheckinClaimPath:
+			return 200, `{"code":0,"data":{"credit_delayed":true}}`
+		}
+		t.Errorf("unexpected request %s %s %s", req.Method, req.Host, req.Path)
+		return 500, `{}`
+	}}
+	res, err, _ := runWBJob(t, raw, nil, wbJobCheckin, now, transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != automation.StatusOK || res.Credits != 0 || !strings.Contains(res.Summary, "积分待入账") {
+		t.Fatalf("result = %+v", res)
+	}
+	for _, req := range transport.requests() {
+		if req.Host != "www.codebuddy.ai" {
+			t.Errorf("codebuddy host = %q", req.Host)
+		}
+		if req.Header.Get("X-Domain") != "codebuddy.ai" {
+			t.Errorf("X-Domain = %q", req.Header.Get("X-Domain"))
+		}
+	}
+	details := res.Details.(map[string]any)
+	if details["total_credits"] != int64(800) || details["streak_days"] != int64(3) {
+		t.Fatalf("details = %+v", details)
+	}
+}
+
+func TestWorkBuddyAICheckinIdempotentAndInactive(t *testing.T) {
+	now := time.Date(2026, 12, 23, 9, 0, 0, 0, time.FixedZone("CST", 8*3600))
+	raw := wbCredJSON(t, siteWorkBuddyAI, "www.workbuddy.ai", now.Add(time.Hour), nil)
+	cases := []struct {
+		name    string
+		route   func(wbRecordedRequest) (int, string)
+		summary string
+		calls   int
+	}{
+		{
+			name: "already checked camelCase",
+			route: func(req wbRecordedRequest) (int, string) {
+				return 200, `{"code":0,"data":{"active":true,"todayCheckedIn":true,"todayCredit":100,"totalCredits":900}}`
+			},
+			summary: "今日已签到",
+			calls:   1,
+		},
+		{
+			name: "duplicate claim wording",
+			route: func(req wbRecordedRequest) (int, string) {
+				if strings.HasSuffix(req.Path, "/daily-checkin") {
+					return 409, `{"code":40901,"msg":"今日已领过奖励"}`
+				}
+				return 200, `{"code":0,"data":{"active":true,"today_checked_in":false}}`
+			},
+			summary: "幂等",
+			calls:   2,
+		},
+		{
+			name: "activity closed code",
+			route: func(req wbRecordedRequest) (int, string) {
+				return 200, `{"code":41000,"msg":"活动未开始或已结束"}`
+			},
+			summary: "未开启",
+			calls:   1,
+		},
+		{
+			name: "activity inactive flag",
+			route: func(req wbRecordedRequest) (int, string) {
+				return 200, `{"code":0,"data":{"active":false,"today_checked_in":false}}`
+			},
+			summary: "未开启",
+			calls:   1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			transport := &wbTestTransport{route: tc.route}
+			res, err, _ := runWBJob(t, raw, nil, wbJobCheckin, now, transport)
+			if err != nil || res.Status != automation.StatusSkipped || !strings.Contains(res.Summary, tc.summary) {
+				t.Fatalf("result=%+v err=%v", res, err)
+			}
+			if len(transport.requests()) != tc.calls {
+				t.Fatalf("requests = %d, want %d", len(transport.requests()), tc.calls)
+			}
+		})
+	}
+}
+
+func TestWorkBuddyAICheckinRefreshesExpiredToken(t *testing.T) {
+	now := time.Date(2026, 12, 23, 9, 0, 0, 0, time.FixedZone("CST", 8*3600))
+	raw := wbCredJSON(t, siteWorkBuddyAI, "www.workbuddy.ai", now.Add(-time.Hour), map[string]any{"note": "keep ai"})
+	transport := &wbTestTransport{route: func(req wbRecordedRequest) (int, string) {
+		switch req.Path {
+		case "/v2/plugin/auth/token/refresh":
+			if req.Host != "www.workbuddy.ai" || req.Header.Get("X-Refresh-Token") != "refresh-old" {
+				t.Errorf("refresh request = %+v", req)
+			}
+			return 200, `{"code":0,"data":{"accessToken":"ai-access-new","refreshToken":"ai-refresh-new","expiresIn":3600,"domain":"www.workbuddy.ai"}}`
+		case wbCheckinStatusPath:
+			if req.Header.Get("Authorization") != "Bearer ai-access-new" {
+				t.Errorf("checkin token = %q", req.Header.Get("Authorization"))
+			}
+			return 200, `{"code":0,"data":{"active":true,"today_checked_in":true}}`
+		}
+		return 500, `{}`
+	}}
+	res, err, saved := runWBJob(t, raw, nil, wbJobCheckin, now, transport)
+	if err != nil || res.Status != automation.StatusSkipped || len(saved) != 1 {
+		t.Fatalf("result=%+v err=%v saved=%d", res, err, len(saved))
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(saved[0], &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc["site"] != siteWorkBuddyAI || doc["oauth_provider"] != siteWorkBuddyAI || doc["access"] != "ai-access-new" || doc["note"] != "keep ai" {
+		t.Fatalf("saved credential = %+v", doc)
 	}
 }
 
@@ -357,14 +539,25 @@ func TestWorkBuddyTasksAcceptAndClaimAcrossChannels(t *testing.T) {
 		"first_chat":    {20, 1},
 	}
 	var desktopAccepted, mpAccepted []string
+	desktopAcceptedSet, mpAcceptedSet := map[string]bool{}, map[string]bool{}
 	var mu sync.Mutex
 	transport := &wbTestTransport{}
 	transport.route = func(req wbRecordedRequest) (int, string) {
 		mp := req.Header.Get("X-Client-Platform") == "miniprogram"
 		switch {
 		case req.Method == "GET" && req.Host == "copilot.tencent.com" && req.Path == wbGrowthTasksV2Path && mp:
+			mu.Lock()
+			defer mu.Unlock()
+			if mpAcceptedSet["Sequential_Tasks_1"] {
+				return 200, strings.Replace(mpList, `"accept_status":"not_accepted"`, `"accept_status":"accepted"`, 1)
+			}
 			return 200, mpList
 		case req.Method == "GET" && req.Host == "copilot.tencent.com" && req.Path == wbGrowthTasksV2Path:
+			mu.Lock()
+			defer mu.Unlock()
+			if desktopAcceptedSet["chat_5"] {
+				return 200, strings.Replace(desktopList, `"accept_status":"not_accepted"`, `"accept_status":"accepted"`, 1)
+			}
 			return 200, desktopList
 		case req.Method == "GET" && req.Host == "copilot.tencent.com" && req.Path == wbGrowthTasksV1Path:
 			return 200, levelList
@@ -378,8 +571,14 @@ func TestWorkBuddyTasksAcceptAndClaimAcrossChannels(t *testing.T) {
 			mu.Lock()
 			if mp {
 				mpAccepted = append(mpAccepted, body.TaskCodes...)
+				for _, code := range body.TaskCodes {
+					mpAcceptedSet[code] = true
+				}
 			} else {
 				desktopAccepted = append(desktopAccepted, body.TaskCodes...)
+				for _, code := range body.TaskCodes {
+					desktopAcceptedSet[code] = true
+				}
 			}
 			mu.Unlock()
 			rows := make([]map[string]any, 0, len(body.TaskCodes))

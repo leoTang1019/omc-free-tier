@@ -88,17 +88,34 @@ same credential shape (`"type": "workbuddy"`) and record the issuing build in
 - OpenAI chat completions support streaming, buffered non-streaming, tool calls,
   reasoning content, images and usage. Requests are shaped for WorkBuddy:
   `max_tokens`, `system`, the default system message, `reasoning`, and the model's
-  default reasoning effort when the client names none.
+  default reasoning effort when the client names none. Unsupported explicit
+  efforts map to the nearest supported positive level (ties prefer model default).
+  Outgoing message shapes, tool JSON Schemas and tool/result pairing are
+  pre-normalized before send to avoid `11101`/`11129`/`11133`/`11148`; non-chat
+  models are filtered from discovery. Inline `<think:SUF>` leakage into content
+  is lifted to reasoning; `tool_markup_repair: true` additionally opts into
+  converting leaked DSML tool markup into structured `tool_calls`.
 - On hosts with [executor measurements](docs/USAGE.md#execution-details), the
   upstream-reported per-request credits are included in usage events.
 - Quota is normalized into plan credits, extra credits, account total and prepaid
   balance, with reset timing from the package meter.
 - A model WorkBuddy refuses as unavailable on the account's plan is hidden from
   that credential for twelve hours.
-- Optional server-side automation (off by default) runs scheduled check-in,
-  task-center acceptance/claiming and growth-center rewards with backoff, startup
-  catch-up and shared single-flight refresh rotation. It is managed from the
-  plugin's multi-provider console; see [docs/AUTOMATION.md](docs/AUTOMATION.md).
+- A credential's `proxy_url` (`http`, `https`, `socks5`, `socks5h`, or `direct`/
+  `none` to bypass proxies) applies uniformly to chat, model discovery, quota
+  reads, token refresh and WorkBuddy automation; accounts without one keep CPA's
+  host HTTP transport (and standard environment proxy handling in automation).
+- `11140` responses are classified by message rather than treated as blanket
+  terminal bans: confirmed account restrictions stop rotation immediately and
+  arm a per-build wave hold with backoff (`risk_control.restriction_hold_seconds`
+  cap), while model throttles and content-review blocks stay model/request
+  scoped. Streams ending before `finish_reason` or `[DONE]` fail as
+  `stream_truncated` without cooling the credential or replaying on another one.
+- Optional server-side automation (off by default) runs scheduled check-in
+  (China and WorkBuddy AI personal accounts), task-center acceptance/claiming and
+  growth-center rewards (China personal accounts) with backoff, startup catch-up
+  and shared single-flight refresh rotation. It is managed from the plugin's
+  multi-provider console; see [docs/AUTOMATION.md](docs/AUTOMATION.md).
 
 ## MiniMax Code
 
@@ -274,7 +291,11 @@ provides:
 
 - **Overview** — enabled-provider, valid-credential, available-model and automation
   summaries, provider cards with enable/disable switches and drill-down actions,
-  and an attention list derived only from existing credential and run status.
+  and an attention list derived from credential, run, degradation and local
+  restriction-hold status. A WorkBuddy observability panel shows the 5-minute
+  slow-TTFB / 5xx degradation summary, active local holds (with manual release),
+  model 24h window utilization, `/v3/config` change digest and recent metadata-only
+  request metrics (self-tests and prompts/replies excluded).
 - **Providers** — one provider workspace with Credentials and Configuration panes.
   Credentials covers OAuth sign-in for WorkBuddy, WorkBuddy AI, MiniMax Code
   China/Global and Google AI Studio, API-key/token forms for multiple SenseNova
@@ -300,7 +321,10 @@ provides:
   reply preview, the attempt count and a classified failure reason. Only results
   where every attempted credential explicitly reports the model unavailable are
   eligible for disabling; a rate-limited or plan-limited credential never labels
-  the model unavailable on its own.
+  the model unavailable on its own. Paid variants from `ModelRateLimitCap` carry a
+  `付费变体` badge with an explicit free-model mapping and never fall back to paid
+  automatically; the **查询繁忙度** button loads read-only CN `/v2/chat/busy` badges
+  that never affect routing or cooldowns.
 - **Automation** — status summary plus Schedule, Managed accounts and Run history
   subpages, retaining manual run controls, expandable account details, result
   filtering and the run ledger.
@@ -342,9 +366,11 @@ settings live in nested objects:
 | `cli_version` | string | `2.185.0` | WorkBuddy China CLI version claimed in `User-Agent` |
 | `intl_app_version` | string | `5.12.5` | WorkBuddy AI desktop version claimed in `User-Agent` |
 | `intl_cli_version` | string | `2.181.0` | WorkBuddy AI CLI version claimed in `User-Agent` |
-| `risk_control` | object | disabled | Optional WorkBuddy RPM/TPM/jitter/global-concurrency admission guard; local limits do not cool credentials |
+| `risk_control` | object | disabled | WorkBuddy RPM/TPM/jitter/global-concurrency admission guard (`enabled`, default off, local limits do not cool credentials) plus `restriction_hold_seconds` (default `1800`, `0` disables cross-account `11140` site wave holds) |
 | `exclude_models` | array | `[]` | WorkBuddy model IDs never advertised |
-| `sanitize_fingerprints` | boolean | `true` | Rewrite known coding-agent fingerprints that trigger WorkBuddy `11128` |
+| `sanitize_fingerprints` | boolean | `true` | Rewrite known Claude Code, Codex and DeepSeek Harness fingerprints that trigger WorkBuddy `11128` |
+| `tool_markup_repair` | boolean | `false` | Opt-in conversion of leaked DSML tool-call markup in plain content into structured `tool_calls` without overwriting real tool calls |
+| `model_quota_skip_percent` | integer | `0` | Park a WorkBuddy (credential, model) locally when its `usage.quota` 24h window reaches this percentage until `reset_at` (`0` off, `1–100` on); model-scoped 429, no account penalty |
 | `provider_model_prefix` | boolean | `true` | Prefix advertised model IDs and display names with the provider instance (`workbuddy-ai/glm-5.3`, `WorkBuddy AI · GLM-5.3`); set `false` for unprefixed IDs and names |
 | `disabled_providers` | array | `[]` | Provider instances disabled at routing time: `workbuddy`, `workbuddy-ai`, `sensenova`, `modelscope`, `opencode-zen-free`, `minimax-code`, `aistudio2api` |
 | `disabled_models` | array | `[]` | Provider-scoped catalogue model IDs disabled at routing time, written as `provider:model` with the bare model ID (for example `sensenova:glm-5.3`, regardless of `provider_model_prefix`) |

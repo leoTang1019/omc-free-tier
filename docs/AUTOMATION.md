@@ -11,17 +11,31 @@ WorkBuddy，并预留了后续添加其它厂商免费服务（例如 Qoder、Tr
 
 | 任务 ID | 默认时间（Asia/Shanghai） | 说明 |
 | --- | --- | --- |
-| `checkin` | `08:40,20:40` | 查询签到活动状态并领取当日积分；已签到 / `code=10001` 按幂等成功处理 |
-| `tasks` | `09:10` | 拉取桌面端、小程序端与等级任务列表；自动接取 `not_accepted` 任务；领取已达标未领奖的任务（桌面端、小程序、等级任务） |
-| `growth` | `09:40` | 领取 Buddy 旅行奖励并按需派出、新手礼包、补偿积分、次日断登补签、连登档位兑换、抽奖 |
+| `checkin` | `08:40,20:40` | 查询签到活动状态并领取当日积分（中国版与 WorkBuddy AI 个人账号）；已签到 / 重复领取按幂等处理 |
+| `tasks` | `09:10` | 拉取桌面端、小程序端与等级任务列表；自动接取 `not_accepted` 任务；领取已达标未领奖的任务（仅中国版个人账号） |
+| `growth` | `09:40` | 领取 Buddy 旅行奖励并按需派出、新手礼包、补偿积分、次日断登补签、连登档位兑换、抽奖（仅中国版个人账号） |
 
 说明：
 
-- 中国版个人账号才会执行以上任务。`workbuddy-ai` 国际版与企业账号没有对应的个人
-  签到/成长体系，会被记录为 `skipped`，不会向上游发无意义的 4xx 请求。
+- 中国版个人账号执行全部三项任务；`workbuddy-ai`（WorkBuddy AI 国际版）个人账号只执行
+  `checkin` 每日签到。国际版请求按凭证 `domain` 路由到 `www.workbuddy.ai` 或
+  `www.codebuddy.ai`，兼容非 `/v2` 状态接口回退、`credit_delayed` 延迟入账回执和中英文
+  重复领取提示；活动未开放（含 `code=41000`）按 `skipped` 记录。
+- `workbuddy-ai` 的 `tasks` / `growth` 以及所有企业账号的三项任务均直接记为 `skipped`，
+  不会刷新 token 或向上游发送无意义的请求。
 - 插件自动“接单 + 领取已完成奖励”，任务进度本身仍由真实使用驱动。项目不伪造
   对话、点击或活跃事件，以免触发上游风控或违反服务条款。需要推进的待办任务会显示在
   状态接口的 `details.pending` 中。
+- **接单回读补登**：`accept` 接口返回 200 不代表上游一定落账。每批接单后任务引擎会回读一次
+  该通道任务列表，对仍明确返回 `accept_status == "not_accepted"` 的任务自动补登一次
+  （同一轮内每个任务最多补登一次）；补登次数单独计入 `details.retry_accepted`，`accepted`
+  仍按去重后的任务数统计，不会重复计数。
+- **可选签到连登管家（`automation.streak_redeem_on_checkin`，默认 `false`）**：开启后，中国版
+  个人账号在签到完成后（包括“今日已签到”幂等分支）顺带执行连登档位兑换与抽完已有抽奖次数，
+  只领取已解锁权益、不伪造任何活跃。结果写入 `details.streak_redeemed` / `lottery_draws` /
+  `streak_actions`，积分累加进 `result.credits`；子步骤失败只记录 `streak_warnings`，不会把
+  已完成的签到判为失败。国际版与企业账号始终不执行该旁路；它也不替代 `growth` 任务中的
+  旅行、礼包、补签等步骤。
 - 所有写操作按幂等语义处理：重复运行不会重复领奖；出现业务拒绝（如“已签到”、
   “already_claimed”）不会当作凭证失败。
 - `tasks` 会自动处理小程序专属任务：列表 / 接单使用 `X-Client-Platform: miniprogram`，
@@ -47,8 +61,11 @@ WorkBuddy，并预留了后续添加其它厂商免费服务（例如 Qoder、Tr
 - **补偿与重试**：`run_on_start: true` 时，进程在计划时间之后启动会补跑当天尚未执行的
   任务；失败按 `MaxAttempts` 和退避（15m / 1h / 4h）重试；同账号所有任务串行执行，
   账号间有 `account_delay` 限速。
-- **网络与代理**：使用 Go 标准 `http.Client`，自动遵循 `HTTP_PROXY` / `HTTPS_PROXY`
-  / `NO_PROXY` 环境变量；请求超时受引擎上下文和单任务超时约束。
+- **网络与代理**：凭证配置了 `proxy_url`（`http`、`https`、`socks5` 或 `socks5h`，可写
+  `"direct"` / `"none"` 强制直连）时，自动化的任务请求与 token 刷新统一走该凭证的代理
+  传输（与前台聊天、刷新同一出口）；未配置 `proxy_url` 时使用引擎的 Go 标准
+  `http.Client`，自动遵循 `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` 环境变量。请求超时
+  受引擎上下文和单任务超时约束，代理连接失败不会把账号判定为限流。
 - **日志安全**：日志与状态接口不会输出 access token、refresh token 或请求头原文。
 
 ## 前端管理页面
@@ -105,17 +122,18 @@ plugins:
         run_on_start: true
         account_delay: 2s
         state_dir: ""            # 留空则使用 <authDir>/automation
+        streak_redeem_on_checkin: false   # 签到后顺带兑换连登档位并抽奖（仅中国个人号）
         providers:
           workbuddy:
             enabled: true
             jobs:
-              checkin:
+              checkin:            # 中国版与 WorkBuddy AI 个人账号
                 enabled: true
                 at: "08:40,20:40"   # 支持逗号分隔或 YAML 列表
-              tasks:
+              tasks:              # 仅中国版个人账号
                 enabled: true
                 at: "09:10"
-              growth:
+              growth:             # 仅中国版个人账号
                 enabled: true
                 at: "09:40"
 ```
@@ -129,6 +147,7 @@ plugins:
 | `automation.run_on_start` | bool | `true` | 启动时补跑当天已过时间点且未成功执行的任务 |
 | `automation.account_delay` | duration | `2s` | 相邻账号之间的等待，范围 `0s`–`1m` |
 | `automation.state_dir` | string | `""` | 状态目录；留空使用 `<authDir>/automation` |
+| `automation.streak_redeem_on_checkin` | bool | `false` | 中国版个人账号签到后顺带执行连登档位兑换与抽奖（幂等领奖） |
 | `automation.providers.<id>.enabled` | bool | `true` | 是否启用某个厂商适配器 |
 | `automation.providers.<id>.jobs.<job>.enabled` | bool | `true` | 是否启用某个任务 |
 | `...jobs.<job>.at` | string / list | 各任务默认值 | 每天的执行时间点（`HH:MM`），可多个 |

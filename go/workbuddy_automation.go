@@ -89,14 +89,18 @@ func (p *workbuddyAutomationProvider) Run(ctx context.Context, job automation.Jo
 	if providerDisabled(c.Site) {
 		return automation.Result{Status: automation.StatusSkipped, Summary: "WorkBuddy 已在控制台停用"}, nil
 	}
-	// The international build and enterprise accounts do not expose the
-	// personal check-in/growth system. Skip without touching upstream so the
-	// job is recorded as handled and does not hammer endpoints with 4xx calls.
-	if spec.AI {
-		return automation.Result{Status: automation.StatusSkipped, Summary: "WorkBuddy AI 暂无个人签到/成长体系"}, nil
-	}
+	// Enterprise accounts and the non-check-in international jobs skip without
+	// touching upstream so they do not hammer unsupported endpoints.
 	if strings.TrimSpace(c.EnterpriseID) != "" {
 		return automation.Result{Status: automation.StatusSkipped, Summary: "企业账号不支持个人签到/成长体系"}, nil
+	}
+	if spec.AI && job.ID != wbJobCheckin {
+		switch job.ID {
+		case wbJobTasks, wbJobGrowth:
+			return automation.Result{Status: automation.StatusSkipped, Summary: "WorkBuddy AI 仅支持每日签到，任务中心与成长福利暂不自动执行"}, nil
+		default:
+			return automation.Result{}, fmt.Errorf("unknown WorkBuddy automation job %q", job.ID)
+		}
 	}
 	sess := &wbAutomationSession{
 		env:    env,
@@ -108,6 +112,15 @@ func (p *workbuddyAutomationProvider) Run(ctx context.Context, job automation.Jo
 	}
 	if sess.client == nil {
 		sess.client = &http.Client{Timeout: 30 * time.Second}
+	}
+	route, routeErr := resolveProxyRoute(env.Credential.Raw, nil)
+	if routeErr != nil {
+		return automation.Result{}, routeErr
+	}
+	if route.enabled {
+		client := *sess.client
+		client.Transport = proxyTransportFor(route)
+		sess.client = &client
 	}
 	if err := sess.prepare(ctx); err != nil {
 		return automation.Result{}, err
@@ -317,6 +330,13 @@ func (s *wbAutomationSession) webHeaders() http.Header {
 
 func (s *wbAutomationSession) billingHeaders() http.Header {
 	h := s.authHeaders()
+	if s.spec.AI {
+		base := wbBillingBase(s.spec, s.cred)
+		h.Set("Origin", base)
+		h.Set("Referer", base+"/")
+		h.Set("X-CodeBuddy-Request", "1")
+		return h
+	}
 	// Billing lives on the codebuddy host for the China build; give it the
 	// matching X-Domain even when the stored credential carries no domain.
 	host := strings.TrimPrefix(wbBillingBase(s.spec, s.cred), "https://")
@@ -443,6 +463,10 @@ func wbWebBase(spec siteSpec) string {
 
 func wbBillingBase(spec siteSpec, c credential) string {
 	if spec.AI {
+		domain := strings.ToLower(strings.TrimSpace(c.Domain))
+		if domain == "codebuddy.ai" || strings.HasSuffix(domain, ".codebuddy.ai") {
+			return "https://www.codebuddy.ai"
+		}
 		return strings.TrimRight(spec.Endpoint, "/")
 	}
 	if domain := strings.ToLower(strings.TrimSpace(c.Domain)); domain == "www.codebuddy.cn" || strings.HasSuffix(domain, ".codebuddy.cn") {
@@ -600,7 +624,7 @@ func isAlreadyCheckin(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(wbErr.Message)
-	if strings.Contains(msg, "已签到") || strings.Contains(msg, "already") {
+	if strings.Contains(msg, "已签到") || strings.Contains(msg, "已签") || strings.Contains(msg, "已领") || strings.Contains(msg, "already") {
 		return true
 	}
 	return wbErr.Code == "10001" && !strings.Contains(msg, "企业账号")
@@ -636,7 +660,7 @@ func parseCheckinStatus(m map[string]json.RawMessage) wbCheckinStatus {
 	st.StreakDays, _ = mapInt64(m, "streak_days", "streakDays")
 	st.TodayCredit, _ = mapInt64(m, "today_credit", "todayCredit")
 	st.DailyCredit, _ = mapInt64(m, "daily_credit", "dailyCredit")
-	if total, ok := mapInt64(m, "total_credits", "total_credit", "credits", "balance"); ok {
+	if total, ok := mapInt64(m, "total_credits", "totalCredits", "total_credit", "credits", "balance"); ok {
 		st.TotalCredits = total
 		st.HasTotal = true
 	}
@@ -647,6 +671,9 @@ func (s *wbAutomationSession) runCheckin(ctx context.Context) (automation.Result
 	body := map[string]any{}
 	res, err := s.billingCall(ctx, http.MethodPost, wbCheckinStatusPath, body)
 	if err != nil {
+		if codeOf(err) == "41000" {
+			return automation.Result{Status: automation.StatusSkipped, Summary: "签到活动未开启或已结束"}, nil
+		}
 		if statusOf(err) == http.StatusNotFound {
 			return automation.Result{Status: automation.StatusSkipped, Summary: "签到活动当前不可用"}, nil
 		}
@@ -672,7 +699,7 @@ func (s *wbAutomationSession) runCheckin(ctx context.Context) (automation.Result
 		if st.StreakDays > 0 {
 			summary = fmt.Sprintf("今日已签到（连续 %d 天）", st.StreakDays)
 		}
-		return automation.Result{
+		return s.withStreakSteward(ctx, automation.Result{
 			Status:  automation.StatusSkipped,
 			Summary: summary,
 			Details: map[string]any{
@@ -681,29 +708,39 @@ func (s *wbAutomationSession) runCheckin(ctx context.Context) (automation.Result
 				"today_credit":       credits,
 				"total_credits":      st.TotalCredits,
 			},
-		}, nil
+		}), nil
 	}
 
 	claim, err := s.billingCall(ctx, http.MethodPost, wbCheckinClaimPath, body)
 	if err != nil {
+		if codeOf(err) == "41000" {
+			return automation.Result{Status: automation.StatusSkipped, Summary: "签到活动未开启或已结束"}, nil
+		}
 		if isEnterpriseUnsupported(err) {
 			return automation.Result{Status: automation.StatusSkipped, Summary: "企业账号不支持签到"}, nil
 		}
 		if isAlreadyCheckin(err) {
-			return automation.Result{Status: automation.StatusSkipped, Summary: "今日已签到（幂等）"}, nil
+			return s.withStreakSteward(ctx, automation.Result{Status: automation.StatusSkipped, Summary: "今日已签到（幂等）"}), nil
 		}
 		return automation.Result{}, fmt.Errorf("领取签到积分失败: %v", err)
 	}
-	credit, _ := mapInt64(claim.Top, "credit", "credits")
+	credit, _ := mapInt64(claim.Top, "credit", "credits", "today_credit", "todayCredit", "reward", "amount")
 	claimData := decodeObject(claim.Data)
 	if credit == 0 {
-		credit, _ = mapInt64(claimData, "credit", "credits", "credit_granted")
+		credit, _ = mapInt64(claimData, "credit", "credits", "today_credit", "todayCredit", "reward", "amount", "credit_granted")
 	}
-	streak, _ := mapInt64(claim.Top, "streak_days")
+	delayed, _ := mapBool(claimData, "credit_delayed", "creditDelayed")
+	if !delayed {
+		delayed, _ = mapBool(claim.Top, "credit_delayed", "creditDelayed")
+	}
+	streak, _ := mapInt64(claim.Top, "streak_days", "streakDays")
 	if streak == 0 {
-		streak, _ = mapInt64(claimData, "streak_days")
+		streak, _ = mapInt64(claimData, "streak_days", "streakDays")
 	}
-	total, hasTotal := mapInt64(claimData, "total_credits", "total_credit", "credits", "balance")
+	total, hasTotal := mapInt64(claimData, "total_credits", "totalCredits", "total_credit", "credits", "balance")
+	if !hasTotal {
+		total, hasTotal = mapInt64(claim.Top, "total_credits", "totalCredits")
+	}
 	// One best-effort read-back gives the streak/total when the claim response
 	// only contains the immediate reward.
 	if statusRes, statusErr := s.billingCall(ctx, http.MethodPost, wbCheckinStatusPath, body); statusErr == nil {
@@ -726,13 +763,15 @@ func (s *wbAutomationSession) runCheckin(ctx context.Context) (automation.Result
 		}
 	}
 	summary := "签到成功"
-	if credit > 0 {
+	if delayed {
+		summary = "签到成功，积分待入账"
+	} else if credit > 0 {
 		summary += fmt.Sprintf(" +%d 积分", credit)
 	}
 	if streak > 0 {
 		summary += fmt.Sprintf("（连续 %d 天）", streak)
 	}
-	return automation.Result{
+	return s.withStreakSteward(ctx, automation.Result{
 		Status:  automation.StatusOK,
 		Summary: summary,
 		Credits: float64(credit),
@@ -743,5 +782,49 @@ func (s *wbAutomationSession) runCheckin(ctx context.Context) (automation.Result
 			"total_credits":      total,
 			"has_total":          hasTotal,
 		},
-	}, nil
+	}), nil
+}
+
+// withStreakSteward optionally closes the streak redemption + lottery loop after
+// a China personal account check-in. Reward claiming only; no activity is
+// fabricated and failures stay warnings on the completed check-in result.
+func (s *wbAutomationSession) withStreakSteward(ctx context.Context, res automation.Result) automation.Result {
+	if !getConfig().Automation.StreakRedeemOnCheckin || s.spec.AI || strings.TrimSpace(s.cred.EnterpriseID) != "" {
+		return res
+	}
+	g := &wbGrowthDetails{}
+	steps := []struct {
+		name string
+		run  func(context.Context, *wbGrowthDetails) error
+	}{{"redeem", s.stepRedeem}, {"lottery", s.stepLottery}}
+	for _, step := range steps {
+		if ctx.Err() != nil {
+			return res
+		}
+		if err := step.run(ctx, g); err != nil {
+			g.warnf("%s: %v", step.name, err)
+		}
+	}
+	details := map[string]any{}
+	if existing, ok := res.Details.(map[string]any); ok && existing != nil {
+		for k, v := range existing {
+			details[k] = v
+		}
+	}
+	if len(g.Redeemed) > 0 {
+		details["streak_redeemed"] = append([]string(nil), g.Redeemed...)
+	}
+	if g.LotteryDraws > 0 {
+		details["lottery_draws"] = g.LotteryDraws
+	}
+	if len(g.Actions) > 0 {
+		details["streak_actions"] = append([]string(nil), g.Actions...)
+		res.Summary += fmt.Sprintf("，连登补领 %d 项", len(g.Actions))
+	}
+	if len(g.Warnings) > 0 {
+		details["streak_warnings"] = append([]string(nil), g.Warnings...)
+	}
+	res.Credits += float64(g.CreditsGained)
+	res.Details = details
+	return res
 }

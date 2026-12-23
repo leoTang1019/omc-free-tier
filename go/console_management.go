@@ -20,6 +20,7 @@ func isConsoleManagementPath(path string) bool {
 type consoleModelEntry struct {
 	ID             string   `json:"id"`
 	Name           string   `json:"name,omitempty"`
+	PaidVariantOf  string   `json:"paid_variant_of,omitempty"`
 	Disabled       bool     `json:"disabled"`
 	DisabledBy     []string `json:"disabled_by,omitempty"`
 	ContextLength  int64    `json:"context_length,omitempty"`
@@ -106,6 +107,7 @@ func consoleWorkBuddyProvider(site, name string) consoleProviderModels {
 		models = append(models, consoleModelEntry{
 			ID:             id,
 			Name:           firstNonEmpty(model.Name, id),
+			PaidVariantOf:  model.PaidVariantOf,
 			Disabled:       len(disabledBy) > 0,
 			DisabledBy:     disabledBy,
 			ContextLength:  model.Context,

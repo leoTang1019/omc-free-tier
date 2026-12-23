@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -22,6 +23,12 @@ type fakeSender struct {
 	mu    sync.Mutex
 	calls []pluginapi.HTTPRequest
 	reply func(pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error)
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
 }
 
 func (f *fakeSender) Do(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
@@ -74,6 +81,12 @@ func useTestAuthDir(t *testing.T, dir string) {
 // the next.
 func resetPluginState() {
 	clearRefreshReplayCache()
+	resetRestrictionGuard()
+	resetProxyTransports()
+	resetModelWindows()
+	resetCatalogWatch()
+	resetModelBusyCache()
+	resetObservability()
 	listingCache.Lock()
 	listingCache.entries = nil
 	listingCache.Unlock()
@@ -431,6 +444,15 @@ func TestRefreshRotatesTokens(t *testing.T) {
 // disappears from the credential.
 func TestRefreshPreservesManagementFields(t *testing.T) {
 	resetPluginState()
+	defer func() { proxyTransportFactory = defaultProxyTransport }()
+	var proxied int
+	proxyTransportFactory = func(route proxyRoute) http.RoundTripper {
+		return roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			proxied++
+			body := `{"code":0,"data":{"accessToken":"at-2","refreshToken":"rt-2","expiresIn":3600}}`
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+		})
+	}
 	sender := &fakeSender{reply: func(pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
 		return jsonReply(200, `{"code":0,"data":{"accessToken":"at-2","refreshToken":"rt-2","expiresIn":3600}}`), nil
 	}}
@@ -454,6 +476,9 @@ func TestRefreshPreservesManagementFields(t *testing.T) {
 	resp, err := refreshCredential(pluginapi.AuthRefreshRequest{AuthID: "workbuddy-x.json", StorageJSON: testCredential(siteWorkBuddyAI), Metadata: metadata}, sender)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if proxied != 1 || sender.count() != 0 {
+		t.Fatalf("proxy transport calls = %d, host sender calls = %d", proxied, sender.count())
 	}
 	for key, want := range metadata {
 		if got := resp.Auth.Metadata[key]; !reflect.DeepEqual(got, want) {
@@ -730,7 +755,7 @@ func TestChannelRefusalLeavesCredentialSelectionToCPA(t *testing.T) {
 		if chats == 1 {
 			return jsonReply(400, `{"code":11128,"msg":"channel refused"}`), nil
 		}
-		return jsonReply(200, `data: {"choices":[{"delta":{"content":"ok"}}]}`), nil
+		return jsonReply(200, `data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}`), nil
 	}}
 	req := pluginapi.ExecutorRequest{
 		AuthID: "first", StorageJSON: testCredential(siteWorkBuddy), Model: "glm-5.3",

@@ -120,10 +120,11 @@ Windows shell has no C compiler.
   byte-identical to `go/assets/`. `omc.json` is embedded verbatim; its
   `plugin_version` must equal `go/dispatch.go`'s `pluginVersion` and the release
   version validated by `.github/scripts/release_metadata.py`.
-- **Automation boundaries**: automation is opt-in, runs only for China personal
-  WorkBuddy accounts, is idempotent on repeated runs, never fabricates activity,
-  and keeps status/runtime state behind CPA authenticated management routes. State
-  files are private (`0700` dir / `0600` file).
+- **Automation boundaries**: automation is opt-in; all jobs run only for China
+  personal WorkBuddy accounts, while WorkBuddy AI personal accounts run check-in
+  only. Runs are idempotent, never fabricate activity, and keep status/runtime
+  state behind CPA authenticated management routes. State files are private
+  (`0700` dir / `0600` file).
 - **Secrets**: never commit tokens, API keys, auth JSON files, enterprise IDs,
   `.omc-free-tier-state.key`, legacy `.workbuddy-oauth-state.key`, or local
   `.opencode-zen-free-models.json` state.

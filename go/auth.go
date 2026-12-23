@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
@@ -492,6 +493,12 @@ func refreshCredential(req pluginapi.AuthRefreshRequest, sender httpSender) (plu
 	if !c.refreshable(time.Now()) {
 		return out, signInExpired(spec)
 	}
+	route, routeErr := resolveProxyRoute(req.StorageJSON, req.Metadata)
+	if routeErr != nil {
+		return out, pluginabi.NewError(pluginabi.ErrorCodeRequestScoped,
+			"WorkBuddy proxy_url is invalid or uses an unsupported scheme (supported: http, https, socks5, socks5h, direct)", http.StatusBadRequest)
+	}
+	sender = senderForProxy(sender, route)
 	refreshed, err := renewToken(req.AuthID, sender, spec, c)
 	if err != nil {
 		return out, err

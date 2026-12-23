@@ -58,8 +58,16 @@ plugins:
       # priority and no other provider serves the model.
       exclude_models: []
       # Keep enabled unless you have a reason to send coding-agent system
-      # templates byte-for-byte. This only rewrites known 11128 fingerprints.
+      # templates byte-for-byte. This rewrites known Claude Code, Codex and
+      # DeepSeek Harness fingerprints that trigger WorkBuddy 11128.
       sanitize_fingerprints: true
+      # Opt-in: convert leaked native DeepSeek DSML tool-call markup in plain
+      # content into structured tool_calls. Off by default; never overwrites
+      # real structured tool_calls or touches finish_reason=length content.
+      tool_markup_repair: false
+      # Park a credential's model locally once its 24h usage.quota window reaches
+      # this percentage (0 disables; 1-100 enables). Model-scoped 429 hint only.
+      model_quota_skip_percent: 0
       # exclude_models: [gpt-6-luna, gemini-3.8-flash]
       # Provider instances disabled at routing time. Credentials and settings stay
       # intact; disabled providers publish no models and reject execution.
@@ -70,12 +78,16 @@ plugins:
       disabled_models: []
       # Optional WorkBuddy admission guard. Start conservatively; raise only if
       # normal traffic is being delayed. 0 means no request/token-per-minute cap.
+      # restriction_hold_seconds caps cross-account 11140 wave holds (default
+      # 1800, range 0-86400). It works independently of `enabled`; 0 disables
+      # site holds while still stopping rotation on the triggering request.
       risk_control:
         enabled: false
         max_global_concurrency: 6
         max_rpm: 20
         max_tpm: 120000
         jitter_milliseconds: 1500
+        restriction_hold_seconds: 1800
       # Optional server-side automation (off by default). See docs/AUTOMATION.md.
       automation:
         enabled: false
@@ -115,7 +127,9 @@ plugins:
 ```
 
 The optional automation scheduler (check-in, task-center claiming, growth rewards, and
-the management API) is documented in [AUTOMATION.md](AUTOMATION.md).
+the management API) is documented in [AUTOMATION.md](AUTOMATION.md). Check-in runs for
+both China and WorkBuddy AI personal accounts; task-center and growth-reward jobs run
+only for China personal accounts, and enterprise accounts skip all three.
 
 The plugin also registers an authenticated **OMC Free Tier 控制台** page in CPA's
 plugin pages sidebar (`/v0/resource/plugins/omc-free-tier/automation`). It manages
@@ -818,13 +832,19 @@ CPA's routing policy and whether streaming output has already started.
 | --- | --- |
 | `401` | `401`, sign-in expired, sign in again |
 | `402` | `402`, credits are spent |
-| Code `11128` with `first message is not system prompt` | `400`, code `request_scoped` |
-| Other `11128` responses, including an unapproved channel | `400`, code `request_scoped` |
+| Codes `11128` / `11-128`, including an unapproved channel or missing initial system message | `400`, code `request_scoped`; no account penalty |
 | Codes `11101`, `11115`, `11133` (invalid request/payload/signature) and `11159` | `400`, code `request_scoped`; no automatic replay or signature fabrication |
-| Code `11140` (account restricted) | `403`, code `tos_violation`, terminal credential failure |
+| Codes `11129`, `11152` (tool schema/name rejected) and `11148` (tool pairing mismatch), even under a 5xx wrapper | `400`, code `request_scoped`; no credential rotation. Outgoing tool schemas and pairing are normalized before send to avoid reaching upstream in this shape |
+| Code `11102` / `14401` or `service info not found` / `route config not found` (on 2xx/400/404) | `400`, code `request_scoped`; the model id is unavailable on that route (model ids are case-sensitive), so other accounts are not tried |
+| Code `11158` (account type cannot use the model, on 2xx/400/404) | `400`, code `unknown_model`; hidden for that credential for twelve hours while other accounts may still serve it (an HTTP `403` `11158` remains `403 forbidden`) |
+| Code `11140` with account-restriction wording (`request illegal`, `账号存在异常行为`, `unusual activity`) | `403`, code `request_scoped`; stops rotation immediately without CPA cooldown, rests that account locally for 30 minutes and arms the per-site wave gate |
+| Code `11140` with model rate-limit wording (`rate limit`, `rate-limiting`, etc.) | `429`, code `transient_rate_limit` (model-scoped, 30-second default retry hint) |
+| Code `11140` with content-review wording (`content failed safety review`, etc.) or an ambiguous `11140` | `400` (content review) or `403`, both code `request_scoped` with no credential cooldown and no terminal `tos_violation` |
 | Codes `6004` and `14003` (temporary model/capacity limits) | `429`, code `transient_rate_limit`; model-scoped, with a two-hour cap on a misread reset and a 30-second default for `14003` |
+| Codes `6020`, `6021` (queue wait / queue full) and `11134` (provider overloaded, any HTTP status) | `429`, code `transient_rate_limit` (model-scoped, never cools the credential). Retry hint comes from `Retry-After` / `Retry-After-Ms` / `X-Ratelimit-Reset` headers, then body `data.retry_after` or `retry_policy.retry_after`, then message reset time, falling back to 5 seconds (capped at two hours) |
+| Code `14017` or `trial not activated` wording | `429`, code `credential_quota` with `credential_scoped: true` (soft credential cooldown so other accounts can serve; 600-second default, capped at two hours) |
 | Code `11166` (model offline) | `400`, code `unknown_model`; hidden for this account for twelve hours, including fallback lookup |
-| `403`, code `11153`, `11158` (no entitlement) | `403` with WorkBuddy's message |
+| `403`, code `11153` or `11158` (HTTP 403 entitlement refusal) | `403` with WorkBuddy's message |
 | `429`, code `14018` | `429`, rate limited, with WorkBuddy's message including when the allowance resets |
 | `400`, code `10085` (client identity refused) | `400` with WorkBuddy's message |
 | A `400` saying `model [...] is not allowed for user type [...]` | `400`, code `unknown_model`, worded as the model not being available for the plan; the model is hidden from that credential's list for twelve hours |
@@ -835,6 +855,8 @@ CPA's routing policy and whether streaming output has already started.
 | Other transport failure, or an unavailable upstream stream | `503` |
 | The caller closed the request before WorkBuddy answered (`context canceled`) | `499`, code `client_closed` |
 | WorkBuddy did not answer within the host's limit (`deadline exceeded`) | `504`, code `upstream_timeout` |
+| Upstream stream EOF before both `finish_reason` and `[DONE]` (or empty stream without an answer) | `502`, code `stream_truncated`; no credential cooldown and no cross-credential replay |
+| Buffered stream ends with `finish_reason=length` and zero content/reasoning/tool output | `502`, code `request_scoped` (`zero output`; shorten input or increase `max_tokens`); no credential cooldown |
 
 CPA owns account selection, retries, cooldowns and provider fallback. A
 `request_scoped` error stops the request by default, including other providers.
@@ -843,6 +865,124 @@ cool the credential. The plugin never retries the request, switches accounts or
 sets host routing rules.
 
 The `14018` frequency limit applies to one model, not the whole credential.
+
+For WorkBuddy cross-account `11140` wave protection, the wave threshold per build
+(`workbuddy` and `workbuddy-ai` are separate realms) is `max(2, active_accounts/10)`
+distinct accounts restricted within 15 minutes, where `active_accounts` counts
+distinct accounts seen by this process in that window. A wave hold starts at 30
+seconds, doubles on consecutive waves up to 10 minutes (and never exceeds
+`risk_control.restriction_hold_seconds`, default 1800; `0` disables site holds),
+and resets its backoff after 30 calm minutes. Holds live in process memory only,
+apply to chat admission (checked before any model-list request), and end in
+`503` + `request_scoped` + `Retry-After`. WorkBuddy's 6020 queue wait is not slept
+through inside the plugin; the 429 retry hint is returned for CPA/client retry.
+
+### WorkBuddy per-credential proxy
+
+Setting `proxy_url` on a WorkBuddy credential (in its auth JSON or host-managed
+metadata) routes chat (streaming and buffered), model discovery, quota reads and
+token refresh through that proxy (`http`, `https`, `socks5` or `socks5h`; a bare
+`host:port` implies `http://`). `"direct"` or `"none"` explicitly bypasses all
+proxies including environment ones. Host metadata wins over the stored field.
+WorkBuddy server-side automation uses the same credential proxy for its task and
+token-refresh calls. Accounts without an explicit `proxy_url` continue to use
+CPA's host HTTP bridge (preserving host request logging and global proxy policy),
+and automation without one keeps its standard `HTTP_PROXY`/`HTTPS_PROXY` behavior.
+Proxy connection failures report `transient_transport` and never cool the
+account; an invalid `proxy_url` fails closed with a `request_scoped` 400 rather
+than silently falling back to a direct datacenter IP. Proxy URLs (which can
+contain credentials) are never echoed in error messages.
+
+### WorkBuddy request and output normalization
+
+Before signing a chat, WorkBuddy's executor normalizes protocol shapes that
+upstream's Go structs otherwise reject with `11101` / `11129` / `11133` / `11148`:
+
+- String `image_url` parts become `{"url": ...}`; string `stop` becomes a
+  single-element array with whitespace intact; `reasoning_text` / `reasoning`
+  items inside `content` arrays are removed (message-level reasoning is carried
+  in the reasoning field).
+- Tool call/result pairing is repaired in four steps: merge adjacent assistant
+  tool-call batches, move early tool results after their declaration, move
+  interleaved non-tool messages (such as Codex's resize notices) after the
+  contiguous result block, and symmetrically drop unpaired tool calls/results or
+  calls missing a function name. Losing one broken tool turn is preferred to
+  upstream rejecting every later message of the conversation.
+- Tool JSON Schemas are cleaned for upstream's strict typed decoder: top-level
+  `$ref` into `$defs` is inlined (nested `$ref`s are kept), missing top-level
+  `type` / `properties` filled, Python type aliases (`str`/`int`/`float`/`bool`/
+  `dict`/`list`) mapped, stringified numeric/boolean keywords coerced, scalar
+  `enum` and invalid keywords removed, `null` schema keywords dropped (while
+  `default`/`const`/`enum` data values are never rewritten), `required` deduped,
+  tuple `items` unwrapped, and regex `pattern`s rewritten to RE2 (`\_` -> `_`,
+  `\uXXXX` -> `\x{...}`; NUL or uncompilable patterns dropped). Tool names are
+  not renamed; `11129`/`11152` refusals remain `request_scoped` 400s.
+- Non-chat entries in `/v3/config` are excluded from chat discovery:
+  `nes-`/`completion-`/`codewise-` prefixes, `maxOutputTokens` between 1 and 256,
+  and media-generation tags (`text-to-image`, `image-to-image`, `text-to-video`,
+  `image-to-video`). Explicit `reasoning_effort` / `reasoning.effort` values not
+  supported by the model map to the nearest supported positive level (ties
+  prefer the model's default effort, then the higher level); `off`/`none` map
+  only to a supported off level and are never used as a fallback for a positive
+  request. `ThinkingSupport.ZeroAllowed` is published from the effort list.
+
+In responses, content starting with an inline checkpoint tag `<think:SUF>` ...
+`</think:SUF>` (occasionally leaked by reasoning parsers) is lifted into
+`reasoning_content` in both streaming and buffered paths; prose mentioning the
+tag mid-sentence is untouched. When `tool_markup_repair: true` is set, leaked
+DSML `<｜DSML｜ calls>` blocks in content are converted into `tool_calls`: tool
+names are matched strictly against declared/history tool names when known (or
+an identifier shape check when the tool list was lost), non-streaming conversion
+requires `finish_reason=stop` and no structured `tool_calls`, real structured
+tool calls disable streaming conversion, and any rejected, placeholder or
+unclosed block is emitted verbatim without losing bytes.
+
+### Model windows, busy levels and observability
+
+- **24h window usage and optional parking**: chat frames carrying `usage.quota`
+  (`{percent, reset_at}`, where `reset_at` accepts string or numeric Unix seconds)
+  update a process-local `(credential, model)` window tracker shown on the
+  Overview observability panel. With `model_quota_skip_percent` between 1 and 100
+  (default `0` = off), a credential's model at or above that percentage is parked
+  until `reset_at`: chat requests fail fast before model lookup with model-scoped
+  `429` / `transient_rate_limit` and `RetryAfterSeconds`, so CPA can route to
+  another credential without recording account quota exhaustion. Only the
+  reported model is parked, and `reset_at` expiry restores it automatically.
+- **Read-only model busy levels**: the Models toolbar button **查询繁忙度**
+  (`POST /v0/management/plugins/omc-free-tier/models/busy`, body optional
+  `{"fresh": true, "models": [...]}`) queries official China `POST /v2/chat/busy`
+  in batches of at most 50 models using the lightweight RPC header set (no chat
+  heavy headers), trying up to 3 enabled China credentials and honoring their
+  `proxy_url`. Results are cached for 60s server-side, and a 404 caches
+  unsupported for the process lifetime. `busy_level` values `idle` / `normal` /
+  `busy` / `congested` / `unavailable` / `unknown` render as badges only; `unknown`
+  means the server had no data and is never treated as model unavailability, and
+  busy levels never affect routing, model toggles or cooldowns.
+- **Paid variants**: `productFeaturesConfig.ModelRateLimitCap.lines` (`freeId` ->
+  `paidId`) are labeled `paid_variant_of` in the console model list (`付费变体`
+  badge) and in model `Description`. Paid variants listed in `cfg.Models` but
+  omitted from the cli agent list are surfaced explicitly so callers can name
+  them. The plugin never routes a free model to its paid variant automatically.
+- **Observability endpoints**: `GET /v0/management/plugins/omc-free-tier/observability`
+  and `POST /v0/management/plugins/omc-free-tier/observability/release-restriction`
+  sit behind CPA's management authentication. The snapshot includes:
+  - A bounded 500-entry in-memory ring of recent WorkBuddy metadata (`time`,
+    `model`, `credential_label`, `stream`, `status`, `ok`, `failure_kind`,
+    `ttfb_ms`, `duration_ms`); never prompts, replies, tokens or headers.
+    Console self-test traffic is tagged and excluded, and `499` / client-closed
+    outcomes never enter the health window. Streaming TTFB is measured to the
+    first upstream byte (buffered non-streaming TTFB is omitted so full
+    generation time is not mistaken for TTFB).
+  - A 5-minute sliding-window health summary using the reference thresholds:
+    minimum 10 samples, slow TTFB >= 8s ratio >= 30%, or 5xx ratio >= 10% with at
+    least 3 failures. Degraded windows log one aggregated WARN (throttled to at
+    most once per 10 minutes) and show an attention item on Overview.
+  - The `usage.quota` window table, recent `/v3/config` catalogue changes (first
+    snapshot only establishes a baseline; last 100 changes kept in memory), and
+    active plugin-local `11140` site holds and account cooldowns. Calling
+    `release-restriction` with optional `{"site": "workbuddy"}` or
+    `{"site": "workbuddy-ai"}` (empty releases both) clears site holds (and resets
+    their backoff streak) and local 30-minute account restriction cooldowns.
 
 Other behaviour worth knowing:
 
@@ -910,9 +1050,15 @@ Other behaviour worth knowing:
   is too old for what the endpoint expects. Set `app_version` and `cli_version` to
   the build WorkBuddy's update feed currently ships.
 - **`11128`:** read the upstream message. A missing initial system message is a
-  request format error. For an unapproved channel, check that the client and
-  integration are authorized by WorkBuddy. Include the request ID, when available,
-  in a support report rather than sharing the prompt or credentials.
+  request format error. For an unapproved channel, verify `sanitize_fingerprints` is
+  enabled and the plugin is current; the sanitizer rewrites known Claude Code, Codex
+  and DeepSeek Harness templates in the outgoing request body before it is marshaled.
+  A minimal model self-test can still pass while a real client is refused, because
+  the self-test carries none of the client's system-prompt fingerprints. If a new
+  client template still triggers it, start a new session so cached history no longer
+  carries the refused lines, or use a client whose template is accepted. Include the
+  request ID, when available, in a support report rather than sharing the prompt or
+  credentials.
 - **`499` with `context canceled`:** the caller stopped waiting, not WorkBuddy. The
   plugin reports it as `499` / `client_closed`, and CPA does not count it against the
   credential. Up to 0.1.2 a **streaming** request could earn this on its own: the

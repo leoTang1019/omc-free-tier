@@ -14,13 +14,17 @@ import (
 type sseFrame struct {
 	Data            []byte
 	credits         *float64
+	windowQuota     *modelWindowQuota
 	refusal         *chunkMetadata
 	measurementOnly bool
 }
 
 // sseBuffer collects a byte stream and cuts it into complete events, so a chunk
 // boundary that falls inside an event never reaches a parser or a client.
-type sseBuffer struct{ buf []byte }
+type sseBuffer struct {
+	buf     []byte
+	sawDone bool
+}
 
 // push adds bytes and returns every event that is now complete. The trailing
 // partial event stays buffered.
@@ -39,6 +43,9 @@ func (b *sseBuffer) push(chunk []byte) []sseFrame {
 			return out
 		}
 		raw := b.buf[:end+sep]
+		if rawHasDoneEvent(raw) {
+			b.sawDone = true
+		}
 		if f, ok := frameOf(raw); ok {
 			out = append(out, f)
 		}
@@ -55,10 +62,29 @@ func (b *sseBuffer) flush() []sseFrame {
 	}
 	raw := b.buf
 	b.buf = nil
+	if rawHasDoneEvent(raw) {
+		b.sawDone = true
+	}
 	if f, ok := frameOf(raw); ok {
 		return []sseFrame{f}
 	}
 	return nil
+}
+
+// rawHasDoneEvent notices the terminal [DONE] payload without turning it into a
+// downstream frame: CPA emits the client protocol's own terminal marker when the
+// host stream closes cleanly.
+func rawHasDoneEvent(raw []byte) bool {
+	for _, line := range bytes.Split(raw, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if bytes.HasPrefix(line, []byte("data:")) {
+			line = bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
+			if bytes.Equal(line, []byte("[DONE]")) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // frameOf reads one event's data lines. An event that carries none (a comment, a
@@ -90,6 +116,9 @@ func frameOf(raw []byte) (sseFrame, bool) {
 			frame.refusal = &meta
 		} else if strings.EqualFold(strings.TrimSpace(meta.Type), "usage") && hasNoChoices(meta.Choices) && !usageHasTokens(meta.Usage) {
 			frame.measurementOnly = true
+		}
+		if frame.refusal == nil {
+			frame.windowQuota = reportedModelWindowQuota(meta.Usage)
 		}
 	}
 	return frame, true
@@ -140,6 +169,7 @@ type completionBuilder struct {
 	tools            map[int]*toolAcc
 	order            []int
 	finish           string
+	sawFinish        bool
 	usage            json.RawMessage
 	answered         bool
 	// preserveReasoning keeps upstream reasoning and reasoning_content under
@@ -262,6 +292,7 @@ func (b *completionBuilder) feed(data []byte) {
 		}
 		if choice.FinishReason != "" {
 			b.finish = choice.FinishReason
+			b.sawFinish = true
 		}
 	}
 }
@@ -328,18 +359,25 @@ func (b *completionBuilder) completion() ([]byte, error) {
 		role = "assistant"
 	}
 	message["role"] = role
-	if b.content.Len() > 0 {
-		message["content"] = b.content.String()
+	content := b.content.String()
+	thinkExtra := ""
+	if strings.HasPrefix(content, thinkOpenTag) {
+		thinkExtra, content = splitThinkTags(content)
 	}
+	if content != "" {
+		message["content"] = content
+	}
+	reasoningContent := b.reasoningContent.String() + thinkExtra
+	reasoningText := b.reasoning.String()
 	if b.preserveReasoning {
-		if b.reasoningContent.Len() > 0 {
-			message["reasoning_content"] = b.reasoningContent.String()
+		if reasoningContent != "" {
+			message["reasoning_content"] = reasoningContent
 		}
-		if b.reasoning.Len() > 0 {
-			message["reasoning"] = b.reasoning.String()
+		if reasoningText != "" {
+			message["reasoning"] = reasoningText
 		}
-	} else if b.reasoningContent.Len() > 0 || b.reasoning.Len() > 0 {
-		message["reasoning_content"] = b.reasoningContent.String() + b.reasoning.String()
+	} else if reasoningContent != "" || reasoningText != "" {
+		message["reasoning_content"] = reasoningContent + reasoningText
 	}
 	calls := b.toolCalls()
 	if len(calls) > 0 {
@@ -379,7 +417,8 @@ func (b *completionBuilder) completion() ([]byte, error) {
 // lines count as events; a JSON error message can itself contain "data:".
 func (r upstreamResponse) aggregateStream(body []byte) ([]byte, *float64, error) {
 	var buf sseBuffer
-	frames := append(buf.push(body), buf.flush()...)
+	frames := buf.push(body)
+	frames = append(frames, buf.flush()...)
 	if len(frames) == 0 && json.Valid(body) {
 		return nil, nil, r.httpFailure(body)
 	}
@@ -392,6 +431,9 @@ func (r upstreamResponse) aggregateStream(body []byte) ([]byte, *float64, error)
 		if frame.credits != nil {
 			credits = frame.credits
 		}
+		if frame.windowQuota != nil {
+			recordModelWindow(r.credential, r.model, frame.windowQuota)
+		}
 		if frame.measurementOnly {
 			continue
 		}
@@ -399,7 +441,28 @@ func (r upstreamResponse) aggregateStream(body []byte) ([]byte, *float64, error)
 	}
 	payload, err := builder.completion()
 	if err != nil {
-		return nil, nil, pluginabi.NewError("upstream_error", err.Error(), http.StatusBadGateway)
+		return nil, nil, completionStreamError(builder)
+	}
+	if !buf.sawDone && !builder.sawFinish {
+		return nil, nil, streamTruncatedError("WorkBuddy stream ended before finish_reason or completion marker")
+	}
+	if r.markupRepair {
+		payload = repairAggregatedPayload(payload, r.toolAllowlist)
 	}
 	return payload, credits, nil
+}
+
+// completionStreamError classifies a failed non-stream aggregation without
+// blaming the credential: a length stop with zero output is a request-budget
+// shape, and any other answerless end is a truncated upstream stream.
+func completionStreamError(b *completionBuilder) *pluginabi.Error {
+	if b.sawFinish && b.finish == "length" && !b.answered {
+		return pluginabi.NewError(pluginabi.ErrorCodeRequestScoped,
+			"WorkBuddy returned zero output with finish_reason=length; shorten the input or increase max_tokens", http.StatusBadGateway)
+	}
+	return streamTruncatedError("WorkBuddy stream ended without an answer")
+}
+
+func streamTruncatedError(message string) *pluginabi.Error {
+	return pluginabi.NewError(pluginabi.ErrorCodeStreamTruncated, message, http.StatusBadGateway)
 }

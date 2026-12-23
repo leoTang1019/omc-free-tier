@@ -146,6 +146,7 @@ type wbTaskPending struct {
 
 type wbTasksDetails struct {
 	Accepted       int             `json:"accepted"`
+	RetryAccepted  int             `json:"retry_accepted,omitempty"`
 	Claimed        int             `json:"claimed"`
 	AlreadyClaimed int             `json:"already_claimed,omitempty"`
 	Completed      []string        `json:"completed,omitempty"`
@@ -226,7 +227,7 @@ func chunkStrings(values []string, size int) [][]string {
 	return out
 }
 
-func (s *wbAutomationSession) acceptTasks(ctx context.Context, channel string, tasks []wbTaskInfo, headersFn func() http.Header, attempted map[string]bool, details *wbTasksDetails) {
+func (s *wbAutomationSession) acceptTasks(ctx context.Context, channel string, tasks []wbTaskInfo, headersFn func() http.Header, attempted map[string]bool, details *wbTasksDetails, reload func(context.Context) []wbTaskInfo) {
 	pending := make([]string, 0, len(tasks))
 	for _, t := range tasks {
 		if t.Locked || t.claimed() || t.AcceptStatus != "not_accepted" || attempted[t.Code] {
@@ -235,17 +236,12 @@ func (s *wbAutomationSession) acceptTasks(ctx context.Context, channel string, t
 		attempted[t.Code] = true
 		pending = append(pending, t.Code)
 	}
-	for _, batch := range chunkStrings(pending, 20) {
+	acceptBatch := func(batch []string) (map[string]string, error) {
+		failed := map[string]string{}
 		res, err := s.callPaths(ctx, http.MethodPost, wbChatBase(s.spec), s.growthPaths(wbGrowthAcceptPath), headersFn, map[string]any{"task_codes": batch})
 		if err != nil {
-			if channel == "mp" && (statusOf(err) == http.StatusForbidden || statusOf(err) == http.StatusNotFound || statusOf(err) == http.StatusBadRequest) {
-				details.Warnings = append(details.Warnings, "小程序任务接单通道不可用，已跳过")
-				continue
-			}
-			details.Failures = append(details.Failures, fmt.Sprintf("接单失败（%s）: %v", channel, err))
-			continue
+			return nil, err
 		}
-		failed := map[string]string{}
 		for _, container := range []map[string]json.RawMessage{decodeObject(res.Data), res.Top} {
 			resultsRaw, ok := container["results"]
 			if !ok {
@@ -264,14 +260,64 @@ func (s *wbAutomationSession) acceptTasks(ctx context.Context, channel string, t
 			}
 			break
 		}
+		return failed, nil
+	}
+
+	var okCodes []string
+	for _, batch := range chunkStrings(pending, 20) {
+		failed, err := acceptBatch(batch)
+		if err != nil {
+			if channel == "mp" && (statusOf(err) == http.StatusForbidden || statusOf(err) == http.StatusNotFound || statusOf(err) == http.StatusBadRequest) {
+				details.Warnings = append(details.Warnings, "小程序任务接单通道不可用，已跳过")
+				continue
+			}
+			details.Failures = append(details.Failures, fmt.Sprintf("接单失败（%s）: %v", channel, err))
+			continue
+		}
 		for _, code := range batch {
 			if msg, bad := failed[code]; bad {
 				details.Failures = append(details.Failures, fmt.Sprintf("接单失败 %s: %s", code, msg))
 				continue
 			}
-			details.Accepted++
+			okCodes = append(okCodes, code)
 		}
 	}
+	if len(okCodes) == 0 {
+		return
+	}
+	// Upstream can answer 200 without registering acceptance. Re-read once and
+	// re-accept only codes explicitly still reported as not_accepted.
+	if reload != nil {
+		if fresh := reload(ctx); len(fresh) > 0 {
+			byCode := make(map[string]wbTaskInfo, len(fresh))
+			for _, t := range fresh {
+				byCode[t.Code] = t
+			}
+			var retryCodes []string
+			for _, code := range okCodes {
+				if f, ok := byCode[code]; ok && strings.ToLower(strings.TrimSpace(f.AcceptStatus)) == "not_accepted" {
+					retryCodes = append(retryCodes, code)
+				}
+			}
+			for _, batch := range chunkStrings(retryCodes, 20) {
+				if _, err := acceptBatch(batch); err != nil {
+					details.Warnings = append(details.Warnings, fmt.Sprintf("接单回读后补登请求失败: %v", err))
+					continue
+				}
+				details.RetryAccepted += len(batch)
+			}
+		}
+	}
+	okSet := make(map[string]bool, len(okCodes))
+	for _, code := range okCodes {
+		okSet[code] = true
+	}
+	for i := range tasks {
+		if okSet[tasks[i].Code] {
+			tasks[i].AcceptStatus = "accepted"
+		}
+	}
+	details.Accepted += len(okCodes)
 }
 
 type wbClaimReward struct {
@@ -369,8 +415,25 @@ func (s *wbAutomationSession) runTasks(ctx context.Context) (automation.Result, 
 	}
 
 	attempted := map[string]bool{}
-	s.acceptTasks(ctx, "desktop", desktopTasks, s.authHeaders, attempted, details)
-	s.acceptTasks(ctx, "mp", mpTasks, s.mpHeaders, attempted, details)
+	reloadDesktop := func(ctx context.Context) []wbTaskInfo {
+		res, err := s.call(ctx, http.MethodGet, wbChatBase(s.spec)+wbGrowthTasksV2Path, s.authHeaders, nil)
+		if err != nil && statusOf(err) == http.StatusNotFound {
+			res, err = s.call(ctx, http.MethodGet, wbChatBase(s.spec)+wbGrowthTasksV1Path, s.authHeaders, nil)
+		}
+		if err != nil {
+			return nil
+		}
+		return parseTaskList(res)
+	}
+	reloadMP := func(ctx context.Context) []wbTaskInfo {
+		res, err := s.mpGrowthCall(ctx, http.MethodGet, wbGrowthTasksV2Path, nil)
+		if err != nil {
+			return nil
+		}
+		return parseTaskList(res)
+	}
+	s.acceptTasks(ctx, "desktop", desktopTasks, s.authHeaders, attempted, details, reloadDesktop)
+	s.acceptTasks(ctx, "mp", mpTasks, s.mpHeaders, attempted, details, reloadMP)
 
 	merged := mergeTaskLists(desktopTasks, mpTasks, levelTasks)
 

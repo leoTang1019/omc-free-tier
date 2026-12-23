@@ -64,6 +64,9 @@ type requestPlan struct {
 	Model          string
 	Credential     credential
 	EstimateTokens int
+	proxy          proxyRoute
+	markupRepair   bool
+	toolAllowlist  map[string]bool
 }
 
 // prepareRequest turns an OpenAI chat completion into a signed WorkBuddy request.
@@ -77,12 +80,38 @@ func prepareRequest(req pluginapi.ExecutorRequest, sender httpSender) (requestPl
 	if !ok {
 		return plan, pluginabi.NewError("invalid_auth", "invalid WorkBuddy credential", 401)
 	}
+	meta := req.AuthMetadata
+	if meta == nil {
+		meta = req.Metadata
+	}
+	route, routeErr := resolveProxyRoute(req.StorageJSON, meta)
+	if routeErr != nil {
+		return plan, pluginabi.NewError(pluginabi.ErrorCodeRequestScoped,
+			"WorkBuddy proxy_url is invalid or uses an unsupported scheme (supported: http, https, socks5, socks5h, direct)", http.StatusBadRequest)
+	}
+	if err := admitWorkBuddyDispatch(c); err != nil {
+		return plan, err
+	}
+	sender = senderForProxy(sender, route)
 	model := trimModelPrefix(strings.TrimSpace(req.Model))
 	if model == "" {
 		return plan, pluginabi.NewError("invalid_request", "model is required", 400)
 	}
 	if providerDisabled(c.Site) || modelDisabled(c.Site, model) {
 		return plan, pluginabi.NewError("unknown_model", fmt.Sprintf("WorkBuddy model %q is disabled in plugin configuration", model), 400)
+	}
+	if resetAt, percent, parked := parkedModelWindow(c, model, getConfig().ModelQuotaSkipPercent, time.Now()); parked {
+		seconds := int(time.Until(resetAt).Seconds()) + 1
+		if seconds < 1 {
+			seconds = 1
+		}
+		if seconds > 24*3600 {
+			seconds = 24 * 3600
+		}
+		err := pluginabi.NewError(pluginabi.ErrorCodeTransientRateLimit,
+			fmt.Sprintf("WorkBuddy model %s 24h quota window is at %d%% for this credential (model_quota_skip_percent threshold)", model, percent), http.StatusTooManyRequests)
+		err.RetryAfterSeconds = seconds
+		return plan, err
 	}
 	chat, err := parseChat(req.Payload)
 	if err != nil {
@@ -104,13 +133,13 @@ func prepareRequest(req pluginapi.ExecutorRequest, sender httpSender) (requestPl
 	options["include_usage"] = true
 	chat["stream_options"] = options
 	chat["model"] = m.Key
+	messages, _ := chat["messages"].([]any)
+	sanitizeFingerprints(messages)
 	body, err := json.Marshal(chat)
 	if err != nil {
 		return plan, pluginabi.NewError("invalid_request", "invalid chat completion request", 400)
 	}
 	headers := http.Header{}
-	messages, _ := chat["messages"].([]any)
-	sanitizeFingerprints(messages)
 	signHeaders(spec, c, headers)
 	chatHeaders(spec, headers)
 	attend(headers, messages, sessionOf(req.Headers), c)
@@ -119,6 +148,11 @@ func prepareRequest(req pluginapi.ExecutorRequest, sender httpSender) (requestPl
 	plan.Model = m.Key
 	plan.Credential = c
 	plan.EstimateTokens = estimateTokens(chat, body)
+	plan.proxy = route
+	plan.markupRepair = getConfig().ToolMarkupRepair
+	if plan.markupRepair {
+		plan.toolAllowlist = toolNameAllowlistFromChat(chat)
+	}
 	return plan, nil
 }
 
@@ -126,6 +160,7 @@ func (plan requestPlan) response(status int, headers http.Header) upstreamRespon
 	return upstreamResponse{
 		credential: plan.Credential, model: plan.Model,
 		status: status, headers: headers,
+		markupRepair: plan.markupRepair, toolAllowlist: plan.toolAllowlist,
 	}
 }
 
@@ -136,16 +171,26 @@ type executorResponse struct {
 
 // execute answers one non-streaming chat completion. WorkBuddy always streams, so
 // the buffered body is read as SSE either way.
-func execute(req pluginapi.ExecutorRequest, sender httpSender) (executorResponse, error) {
+func execute(req pluginapi.ExecutorRequest, sender httpSender) (out executorResponse, retErr error) {
+	startedAt := time.Now()
 	plan, err := prepareRequest(req, sender)
 	if err != nil {
 		return executorResponse{}, err
 	}
+	sentUpstream := false
+	defer func() {
+		if !sentUpstream || isSelfTestMetadata(req.Metadata) {
+			return
+		}
+		recordWorkBuddyRequest(plan.Credential, plan.Model, false, startedAt, pluginStatusCode(retErr, 200), retErr, 0)
+	}()
+	sender = senderForProxy(sender, plan.proxy)
 	release := acquireFor(req.AuthID, plan.Credential.Site)
 	defer release()
 	if err := admitRequest(req.AuthID, plan.EstimateTokens); err != nil {
 		return executorResponse{}, err
 	}
+	sentUpstream = true
 	resp, err := sender.Do(plan.HTTP)
 	if err != nil {
 		return executorResponse{}, transportFailure(err)
@@ -184,6 +229,9 @@ type hostReadResponse struct {
 }
 
 func readHostStream(id string) (hostReadResponse, error) {
+	if strings.HasPrefix(id, localProxyStreamPrefix) {
+		return readLocalProxyStream(id)
+	}
 	var r hostReadResponse
 	if err := hostRPC("host.http.stream_read", map[string]any{"stream_id": id}, &r); err != nil {
 		return r, &transportError{cause: err.Error()}
@@ -195,6 +243,10 @@ func readHostStream(id string) (hostReadResponse, error) {
 }
 
 func closeHostStream(id string) {
+	if strings.HasPrefix(id, localProxyStreamPrefix) {
+		closeLocalProxyStream(id)
+		return
+	}
 	_ = hostRPC("host.http.stream_close", map[string]any{"stream_id": id}, nil)
 }
 
@@ -257,6 +309,9 @@ var (
 )
 
 func openUpstreamStream(plan requestPlan, callbackID string) (hostStreamResponse, error) {
+	if plan.proxy.enabled {
+		return openProxyStream(plan)
+	}
 	var response hostStreamResponse
 	err := hostRPC("host.http.do_stream", map[string]any{"host_callback_id": callbackID, "request": plan.HTTP}, &response)
 	return response, err
@@ -273,7 +328,25 @@ type streamPump struct {
 	reply          upstreamResponse
 	done           bool
 	seenEvent      bool
+	sawFinish      bool
 	jsonBody       []byte
+	think          map[int]*thinkTag
+	markup         *markupRepair
+	markupInit     bool
+	markupOff      bool
+	maxToolIdx     int
+	toolIdxInit    bool
+	synthCalls     int
+	toolFinishSent bool
+	metricRecord   func(status int, err error, ttfbMS int64)
+	startedAt      time.Time
+	ttfbMS         int64
+}
+
+func (p *streamPump) recordMetric(status int, err error) {
+	if p.metricRecord != nil {
+		p.metricRecord(status, err, p.ttfbMS)
+	}
 }
 
 // firstFrameWindow is how long a streaming request waits for WorkBuddy's first
@@ -286,9 +359,23 @@ type streamPump struct {
 var firstFrameWindow = 2 * time.Second
 
 func (p *streamPump) read() ([]sseFrame, error) {
+	if p.startedAt.IsZero() {
+		p.startedAt = time.Now()
+	}
 	chunk, err := readStreamChunk(p.source)
 	if err != nil {
+		var detail *pluginabi.Error
+		if errors.As(err, &detail) {
+			return nil, detail
+		}
 		return nil, transportFailure(err)
+	}
+	if len(chunk.Payload) > 0 && p.ttfbMS == 0 {
+		ms := time.Since(p.startedAt).Milliseconds()
+		if ms < 1 {
+			ms = 1
+		}
+		p.ttfbMS = ms
 	}
 	p.done = chunk.Done
 	// Some 200 refusals carry a JSON body despite missing or SSE headers.
@@ -313,11 +400,38 @@ func (p *streamPump) read() ([]sseFrame, error) {
 	if p.done {
 		frames = append(frames, p.buffer.flush()...)
 	}
+	frames = p.rewriteFrames(frames, p.done)
+	if framesFinishReason(frames) {
+		p.sawFinish = true
+	}
 	p.seenEvent = p.seenEvent || len(frames) > 0
 	if p.done && !p.seenEvent {
-		return nil, pluginabi.NewError("upstream_error", "WorkBuddy ended without an answer", http.StatusBadGateway)
+		return nil, streamTruncatedError("WorkBuddy ended without an answer")
 	}
 	return frames, nil
+}
+
+func (p *streamPump) terminal() bool {
+	return p.buffer.sawDone || p.sawFinish
+}
+
+func framesFinishReason(frames []sseFrame) bool {
+	for _, frame := range frames {
+		var chunk struct {
+			Choices []struct {
+				FinishReason string `json:"finish_reason"`
+			} `json:"choices"`
+		}
+		if json.Unmarshal(frame.Data, &chunk) != nil {
+			continue
+		}
+		for _, choice := range chunk.Choices {
+			if choice.FinishReason != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Keep the first batch until CPA knows whether it can open the client stream.
@@ -345,7 +459,11 @@ func (p *streamPump) deliver(frames []sseFrame) bool {
 		if frame.refusal != nil {
 			err := p.reply.classify(*frame.refusal)
 			closeHostStreamWith(p.target, err.Error(), err)
+			p.recordMetric(pluginStatusCode(err, 502), err)
 			return false
+		}
+		if frame.windowQuota != nil {
+			recordModelWindow(p.reply.credential, p.reply.model, frame.windowQuota)
 		}
 		measurements := creditMeasurements(frame.credits)
 		if frame.measurementOnly {
@@ -378,31 +496,57 @@ func (p *streamPump) run() {
 		frames, err := p.read()
 		if err != nil {
 			closeHostStreamWith(p.target, err.Error(), err)
+			p.recordMetric(pluginStatusCode(err, 502), err)
 			return
 		}
 		if !p.deliver(frames) {
 			return
 		}
 	}
+	if !p.terminal() {
+		err := streamTruncatedError("WorkBuddy stream ended before finish_reason or completion marker")
+		closeHostStreamWith(p.target, err.Error(), err)
+		p.recordMetric(502, err)
+		return
+	}
 	// CPA owns the terminal marker for the client's protocol.
 	closeStream(p.target, "")
+	p.recordMetric(200, nil)
 }
 
 // executeStream opens the upstream stream, rejects a refusal before any chunk
 // reaches the client, and then pumps asynchronously.
-func executeStream(req pluginapi.ExecutorRequest, callbackID, streamID string, sender httpSender) (map[string]any, error) {
+func executeStream(req pluginapi.ExecutorRequest, callbackID, streamID string, sender httpSender) (outHeaders map[string]any, retErr error) {
 	if streamID == "" {
 		return nil, pluginabi.NewError("invalid_request", "stream ID required", 400)
 	}
+	startedAt := time.Now()
 	plan, err := prepareRequest(req, sender)
 	if err != nil {
 		return nil, err
 	}
+	upstreamOpened := false
+	handedOff := false
+	var recordOnce sync.Once
+	record := func(status int, recErr error, ttfbMS int64) {
+		if isSelfTestMetadata(req.Metadata) {
+			return
+		}
+		recordOnce.Do(func() {
+			recordWorkBuddyRequest(plan.Credential, plan.Model, true, startedAt, status, recErr, ttfbMS)
+		})
+	}
+	defer func() {
+		if !handedOff && upstreamOpened {
+			record(pluginStatusCode(retErr, 502), retErr, 0)
+		}
+	}()
 	release := acquireFor(req.AuthID, plan.Credential.Site)
 	if err := admitRequest(req.AuthID, plan.EstimateTokens); err != nil {
 		release()
 		return nil, err
 	}
+	upstreamOpened = true
 	response, err := openHTTPStream(plan, callbackID)
 	if err != nil {
 		release()
@@ -426,7 +570,7 @@ func executeStream(req pluginapi.ExecutorRequest, callbackID, streamID string, s
 	// starts would keep the client waiting through a reasoning model's thinking,
 	// and a refusal WorkBuddy writes as the stream's first event is still caught
 	// inside firstFrameWindow.
-	pump := &streamPump{source: response.StreamID, target: streamID, reply: reply}
+	pump := &streamPump{source: response.StreamID, target: streamID, reply: reply, metricRecord: record, startedAt: startedAt}
 	started := make(chan bool, 1)
 	ready := make(chan error, 1)
 	go func() {
@@ -445,6 +589,7 @@ func executeStream(req pluginapi.ExecutorRequest, callbackID, streamID string, s
 				// status for the host's routing.
 				closeHostStreamWith(pump.target, err.Error(), err)
 			}
+			pump.recordMetric(pluginStatusCode(err, 502), err)
 			return
 		}
 		if !pump.deliver(frames) {
@@ -462,6 +607,7 @@ func executeStream(req pluginapi.ExecutorRequest, callbackID, streamID string, s
 	case <-time.After(firstFrameWindow):
 		started <- true
 	}
+	handedOff = true
 	return map[string]any{"headers": http.Header{"Content-Type": {"text/event-stream"}}}, nil
 }
 

@@ -184,7 +184,7 @@ func TestManagementRoutesAndManualRun(t *testing.T) {
 	}
 	reg := out.(map[string]any)
 	routes := reg["routes"].([]map[string]any)
-	if len(routes) != 6 || routes[0]["method"] != "GET" || routes[0]["path"] != "/plugins/"+pluginStoreID+"/automation" {
+	if len(routes) != 9 || routes[0]["method"] != "GET" || routes[0]["path"] != "/plugins/"+pluginStoreID+"/automation" {
 		t.Fatalf("routes = %+v", routes)
 	}
 	if routes[1]["method"] != "POST" || routes[1]["path"] != "/plugins/"+pluginStoreID+"/automation/run" {

@@ -260,6 +260,7 @@ func runSelfTestAttempt(provider, model string, payload []byte, candidate selfTe
 		Payload:      payload,
 		StorageJSON:  candidate.storage,
 		Stream:       false,
+		Metadata:     map[string]any{"omc_self_test": true},
 	}
 
 	started := time.Now()

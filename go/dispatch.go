@@ -13,7 +13,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-var pluginVersion = "0.16.0"
+var pluginVersion = "0.17.0"
 
 type rpcAuthStart struct {
 	pluginapi.AuthLoginStartRequest
@@ -122,9 +122,11 @@ func registration() any {
 				{Name: "cli_version", Type: pluginapi.ConfigFieldTypeString, Default: defaultCLIVersion, Description: "WorkBuddy China CLI version the client claims in its User-Agent (default 2.185.0)."},
 				{Name: "intl_app_version", Type: pluginapi.ConfigFieldTypeString, Default: defaultAIAppVersion, Description: "WorkBuddy AI desktop version the client claims in its User-Agent (default 5.12.5)."},
 				{Name: "intl_cli_version", Type: pluginapi.ConfigFieldTypeString, Default: defaultAICLIVersion, Description: "WorkBuddy AI CLI version the client claims in its User-Agent (default 2.181.0)."},
-				{Name: "risk_control", Type: pluginapi.ConfigFieldTypeObject, Default: map[string]any{"enabled": false, "max_global_concurrency": 6, "max_rpm": 0, "max_tpm": 0, "jitter_milliseconds": 1500}, Description: "Optional WorkBuddy admission guard: all-provider concurrency cap, per-account requests/tokens per minute, and request jitter. Local limits return request-scoped 429s and do not cool credentials."},
+				{Name: "risk_control", Type: pluginapi.ConfigFieldTypeObject, Default: map[string]any{"enabled": false, "max_global_concurrency": 6, "max_rpm": 0, "max_tpm": 0, "jitter_milliseconds": 1500, "restriction_hold_seconds": 1800}, Description: "WorkBuddy admission and risk-control settings: optional RPM/TPM guard (enabled, max_global_concurrency, max_rpm, max_tpm, jitter_milliseconds) and restriction_hold_seconds (default 1800 cap on cross-account 11140 wave holds; 0 disables site holds while still stopping rotation on the triggering request)."},
 				{Name: "exclude_models", Type: pluginapi.ConfigFieldTypeArray, Default: []string{}, Description: "WorkBuddy model ids this plugin never advertises, even if the account's product config lists them."},
 				{Name: "sanitize_fingerprints", Type: pluginapi.ConfigFieldTypeBoolean, Default: true, Description: "Rewrite known Claude Code/Codex template fingerprints before sending to WorkBuddy to avoid 11128 channel refusals."},
+				{Name: "tool_markup_repair", Type: pluginapi.ConfigFieldTypeBoolean, Default: false, Description: "Opt-in: rewrite leaked DeepSeek DSML tool-call markup in plain content into structured tool_calls when the response has no structured tool calls (buffered non-streaming also requires finish_reason=stop). Off by default."},
+				{Name: "model_quota_skip_percent", Type: pluginapi.ConfigFieldTypeInteger, Default: 0, Description: "Park a WorkBuddy (credential, model) locally once its usage.quota 24h window percent reaches this threshold, until reset_at (0 disables; 1-100 enables). Returns model-scoped 429 transient_rate_limit so CPA can pick another credential without account quota penalties."},
 				{Name: "provider_model_prefix", Type: pluginapi.ConfigFieldTypeBoolean, Default: true, Description: "Prepend the provider instance to every advertised model id and display name (for example workbuddy-ai/glm-5.3 and WorkBuddy AI · GLM-5.3) so the same model stays distinguishable and selectable across providers in Codex. Set false to keep unprefixed ids and names."},
 				{Name: "disabled_providers", Type: pluginapi.ConfigFieldTypeArray, Default: []string{}, Description: "Provider instances disabled at routing time: workbuddy, workbuddy-ai, sensenova, modelscope, opencode-zen-free, minimax-code, aistudio2api. Disabled providers publish no models and reject execution while their credentials and settings are kept."},
 				{Name: "disabled_models", Type: pluginapi.ConfigFieldTypeArray, Default: []string{}, Description: "Provider-scoped model ids disabled at routing time, written as provider:model (for example sensenova:glm-5.3 or modelscope:qwen/qwen3.5-27b). Merged with each provider's exclude_models list."},
@@ -474,6 +476,9 @@ func handleMethod(method string, raw []byte) (any, error) {
 				{"method": "POST", "path": "/plugins/" + pluginStoreID + "/modelscope/accounts", "description": "Save a ModelScope access token as a private auth file without echoing the token."},
 				{"method": "GET", "path": "/plugins/" + pluginStoreID + "/models", "description": "Known models and provider/model enablement state for the management console."},
 				{"method": "POST", "path": "/plugins/" + pluginStoreID + "/models/test", "description": "Run one buffered chat completion against a single model, trying available credentials until one succeeds."},
+				{"method": "POST", "path": "/plugins/" + pluginStoreID + "/models/busy", "description": "Read-only CN /v2/chat/busy model busy levels (observation only; never affects routing or cooldowns)."},
+				{"method": "GET", "path": "/plugins/" + pluginStoreID + "/observability", "description": "Secret-free WorkBuddy request metrics, degradation window, catalogue changes, model windows and restriction holds."},
+				{"method": "POST", "path": "/plugins/" + pluginStoreID + "/observability/release-restriction", "description": "Manually release plugin-local 11140 wave holds and local account restriction cooldowns."},
 			},
 			"resources": []map[string]any{
 				{"path": "/" + pluginLogo, "menu": "", "description": "Plugin sticker mark: the plugin's face in a store."},
@@ -498,6 +503,12 @@ func handleMethod(method string, raw []byte) (any, error) {
 		}
 		if isAutomationManagementPath(r.Path) {
 			return handleAutomationManagement(r.ManagementRequest)
+		}
+		if strings.TrimRight(strings.TrimSpace(r.Path), "/") == consoleBusyPath {
+			return handleModelBusyManagement(r.ManagementRequest, r.CallbackID)
+		}
+		if isObservabilityManagementPath(r.Path) {
+			return handleObservabilityManagement(r.ManagementRequest)
 		}
 		if isConsoleManagementPath(r.Path) {
 			return handleConsoleManagement(r.ManagementRequest)

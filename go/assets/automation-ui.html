@@ -141,6 +141,18 @@
                 </div>
                 <div id="overviewAutomation" class="overview-automation"></div>
               </section>
+
+              <section class="panel" id="overviewObservabilityPanel">
+                <div class="panel-head">
+                  <div>
+                    <div class="eyebrow">OBSERVABILITY</div>
+                    <h2>运行观测与额度窗口</h2>
+                  </div>
+                  <button id="btnRefreshObservability" class="btn btn-secondary btn-sm" type="button">刷新观测</button>
+                </div>
+                <p class="hint">仅展示请求元数据与窗口状态，不记录提示词、回复正文或密钥；指标保存在内存中，重启后清零。</p>
+                <div id="overviewObservability"></div>
+              </section>
             </section>
 
             <section class="view" id="view-providers" data-view="providers" hidden>
@@ -289,6 +301,8 @@
                       <span id="modelAdvancedCount" class="count-pill" hidden>0</span>
                     </button>
                     <button id="btnClearModelFilters" class="btn btn-ghost btn-sm" type="button" hidden>清除筛选</button>
+                    <button id="btnModelBusy" class="btn btn-ghost btn-sm" type="button" title="只读查询中国版 /v2/chat/busy 模型繁忙度，不参与选号或冷却">查询繁忙度</button>
+                    <span id="modelBusyHint" class="hint"></span>
                   </div>
                 </div>
                 <div id="modelAdvancedPanel" class="model-advanced" hidden>

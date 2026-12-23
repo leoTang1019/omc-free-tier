@@ -179,6 +179,9 @@ func namedEffort(chat map[string]any) bool {
 	if _, ok := chat["reasoning_effort"]; ok {
 		return true
 	}
+	if _, ok := chat["reasoningEffort"]; ok {
+		return true
+	}
 	if reasoning, ok := chat["reasoning"].(map[string]any); ok {
 		if _, ok := reasoning["effort"]; ok {
 			return true
@@ -226,6 +229,27 @@ func normalizeChat(chat map[string]any, model workbuddyModel) bool {
 			}
 		}
 	}
+	if normalizeImageURL(chat) {
+		changed = true
+	}
+	if normalizeStop(chat) {
+		changed = true
+	}
+	if dropReasoningContentParts(chat) {
+		changed = true
+	}
+	messages, ok = chat["messages"].([]any)
+	if !ok {
+		return changed
+	}
+	if repaired, did := repairToolPairing(messages); did {
+		messages = repaired
+		chat["messages"] = repaired
+		changed = true
+	}
+	if normalizeToolSchemas(chat) {
+		changed = true
+	}
 	messages, reworded := unflag(messages)
 	changed = changed || reworded
 	if asReasoning(messages) {
@@ -240,7 +264,11 @@ func normalizeChat(chat map[string]any, model workbuddyModel) bool {
 		changed = true
 	}
 	chat["messages"] = messages
-	if model.Default != "" && !namedEffort(chat) {
+	if namedEffort(chat) {
+		if alignNamedEffort(chat, model) {
+			changed = true
+		}
+	} else if model.Default != "" {
 		if limit, ok := chat["max_tokens"]; !ok || !(numberOf(limit) > 0 && numberOf(limit) <= smallBudget) {
 			chat["reasoning_effort"] = model.Default
 			changed = true

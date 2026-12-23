@@ -15,10 +15,12 @@ import (
 // The provider reports the outcome of this attempt. CPA alone chooses the
 // next credential or provider and applies its retry and cooldown policies.
 type upstreamResponse struct {
-	credential credential
-	model      string
-	status     int
-	headers    http.Header
+	credential    credential
+	model         string
+	status        int
+	headers       http.Header
+	markupRepair  bool
+	toolAllowlist map[string]bool
 }
 
 // A stream may carry a WorkBuddy envelope or an OpenAI-style refusal, even
@@ -38,8 +40,9 @@ type chunkMetadata struct {
 
 type chatEnvelope struct {
 	apiEnvelope
-	RequestID string `json:"requestId"`
-	TraceID   string `json:"request_id"`
+	RequestID   string          `json:"requestId"`
+	TraceID     string          `json:"request_id"`
+	RetryPolicy json.RawMessage `json:"retry_policy"`
 }
 
 func structuredErrorStatus(code string) (int, bool) {
@@ -148,21 +151,121 @@ func retryHint(headers http.Header, message string, now time.Time) int {
 				if seconds > 0 {
 					return seconds
 				}
-				return 0
-			}
-			if at, err := http.ParseTime(value); err == nil {
+			} else if at, err := http.ParseTime(value); err == nil {
 				wait := at.Sub(now)
-				if wait <= 0 {
-					return 0
+				if wait > 0 {
+					if seconds := int(wait / time.Second); seconds > 0 {
+						return seconds
+					}
+					return 1
 				}
-				if seconds := int(wait / time.Second); seconds > 0 {
+			}
+		}
+		if value := strings.TrimSpace(headers.Get("Retry-After-Ms")); value != "" {
+			if ms, err := strconv.ParseInt(value, 10, 64); err == nil && ms > 0 && ms <= 2*3600*1000 {
+				seconds := int((ms + 999) / 1000)
+				if seconds > 0 {
 					return seconds
 				}
-				return 1
+			}
+		}
+		if value := strings.TrimSpace(headers.Get("X-Ratelimit-Reset")); isAllDigitString(value) {
+			if stamp, err := strconv.ParseInt(value, 10, 64); err == nil && stamp > 0 {
+				seconds := stamp - now.Unix()
+				if len(value) >= 13 {
+					seconds = stamp/1000 - now.Unix()
+				}
+				if seconds > 0 && seconds <= 7200 {
+					return int(seconds)
+				}
 			}
 		}
 	}
 	return resetHint(message, now)
+}
+
+func isAllDigitString(value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, r := range value {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// replyRetryHint reads machine-stated retry waits carried in the JSON body:
+// 6020/6021 queues put retry_after under data, and 11134 provider overload puts
+// it under retry_policy. Capped at two hours like the reference gateway.
+func replyRetryHint(reply chunkMetadata) int {
+	var raws []json.RawMessage
+	raws = append(raws, reply.Data)
+	if len(reply.RetryPolicy) > 0 {
+		raws = append(raws, reply.RetryPolicy)
+	}
+	if reply.Error != nil {
+		if len(reply.Error.RetryPolicy) > 0 {
+			raws = append(raws, reply.Error.RetryPolicy)
+		}
+	}
+	for _, raw := range raws {
+		if seconds := retryAfterObjectSeconds(raw); seconds > 0 {
+			return boundedCooldown(seconds, 2*time.Hour)
+		}
+	}
+	return 0
+}
+
+func retryAfterObjectSeconds(raw json.RawMessage) int {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return 0
+	}
+	var obj struct {
+		RetryAfter json.RawMessage `json:"retry_after"`
+	}
+	if json.Unmarshal(raw, &obj) != nil || len(obj.RetryAfter) == 0 {
+		return 0
+	}
+	var n json.Number
+	if json.Unmarshal(obj.RetryAfter, &n) != nil {
+		return 0
+	}
+	f, err := n.Float64()
+	if err != nil || f <= 0 || f > 1e9 {
+		return 0
+	}
+	return int(f + 0.999999)
+}
+
+func containsAnyLower(text string, markers []string) bool {
+	for _, marker := range markers {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	accountRestrictionMarkers = []string{"request illegal", "账号存在异常行为", "unusual activity"}
+	modelSoftRateMarkers      = []string{"rate limit", "rate-limiting", "rate-limited", "too many requests", "usage limit", "请求过于频繁", "限流"}
+	contentBlockMarkers       = []string{"blocked by security policy", "unapproved channel", "illegal api invocation", "content failed safety review"}
+)
+
+var userTypeInMessage = regexp.MustCompile(`(?i)is not allowed for user type\s*\[([^\]]{1,64})\]`)
+
+func refusalUserType(message string) string {
+	if _, userType, ok := refusedModel(message); ok && userType != "" {
+		return userType
+	}
+	m := userTypeInMessage.FindStringSubmatch(message)
+	if len(m) > 1 {
+		return strings.TrimSpace(m[1])
+	}
+	return ""
 }
 
 // resetHint is how long a limit's message says it lasts, in whole seconds, or 0
@@ -228,28 +331,107 @@ func (r upstreamResponse) classify(reply chunkMetadata) error {
 		site = siteSpec{Name: "WorkBuddy"}
 	}
 	code, message, requestID := reply.refusal()
-	switch code {
-	case "11128":
-		if !strings.Contains(strings.ToLower(message), "first message is not system prompt") {
-			return pluginabi.NewError(pluginabi.ErrorCodeRequestScoped, refusalMessage(site.Name, code, status, requestID, message), http.StatusBadRequest)
+	lowerMessage := strings.ToLower(message)
+	now := time.Now()
+	scopeStatusOK := status == 0 || (status >= 200 && status < 300) || status == http.StatusBadRequest || status == http.StatusNotFound
+	modelMissing := code == "11102" || code == "14401" ||
+		((status == http.StatusBadRequest || status == http.StatusNotFound) && containsAnyLower(lowerMessage, []string{"service info not found", "route config not found"}))
+	if modelMissing && scopeStatusOK {
+		// 11102/14401 mean the model id itself has no backend route (ids are
+		// case-sensitive). Switching accounts repeats the same refusal and
+		// penalizes healthy credentials, so fail fast at request scope.
+		return pluginabi.NewError(pluginabi.ErrorCodeRequestScoped,
+			refusalMessage(site.Name, code, status, requestID, message)+"; the model id is unavailable on this upstream route (check exact model id casing)", http.StatusBadRequest)
+	}
+	if code == "11158" && scopeStatusOK {
+		// Unlike 11102, user-type permission varies by account: remember this
+		// (credential, model) denial and let CPA route to another credential.
+		model := r.model
+		if named, _, ok := refusedModel(message); ok && named != "" {
+			model = named
 		}
-		fallthrough
+		denyModel(c, model, refusalUserType(message))
+		return pluginabi.NewError("unknown_model", refusalMessage(site.Name, code, status, requestID, message), http.StatusBadRequest)
+	}
+	if code == "6020" || code == "6021" || code == "11134" {
+		// Queue admission and provider-overload signals say nothing about
+		// account health: cool only this model briefly with the upstream hint.
+		text := refusalMessage(site.Name, code, status, requestID, message)
+		if code == "11134" {
+			text = site.Name + " model provider temporarily overloaded; retry shortly or switch model: " + text
+		}
+		err := pluginabi.NewError(pluginabi.ErrorCodeTransientRateLimit, text, http.StatusTooManyRequests)
+		hint := retryHint(r.headers, message, now)
+		if hint <= 0 {
+			hint = replyRetryHint(reply)
+		}
+		err.RetryAfterSeconds = boundedCooldown(hint, 2*time.Hour)
+		if err.RetryAfterSeconds <= 0 {
+			err.RetryAfterSeconds = 5
+		}
+		return err
+	}
+	if code == "14017" || strings.Contains(lowerMessage, "trial not activated") || strings.Contains(lowerMessage, "trial version is not yet activated") {
+		// Trial not activated is an account-state fault that can heal after
+		// registration: soft-cool the whole credential (never terminally disable).
+		err := pluginabi.NewError(pluginabi.ErrorCodeCredentialQuota, refusalMessage(site.Name, code, status, requestID, message), http.StatusTooManyRequests)
+		err.CredentialScoped = true
+		hint := retryHint(r.headers, message, now)
+		if hint <= 0 {
+			hint = replyRetryHint(reply)
+		}
+		err.RetryAfterSeconds = boundedCooldown(hint, 2*time.Hour)
+		if err.RetryAfterSeconds <= 0 {
+			err.RetryAfterSeconds = 600
+		}
+		return err
+	}
+	if code == "11148" || strings.Contains(lowerMessage, "tool results do not match") || strings.Contains(message, "工具调用与工具结果不匹配") {
+		return pluginabi.NewError(pluginabi.ErrorCodeRequestScoped, refusalMessage(site.Name, code, status, requestID, message), http.StatusBadRequest)
+	}
+	if code == "11129" || code == "11152" || containsAnyLower(lowerMessage, []string{"invalid function call parameters", "invalid_function_parameters"}) || strings.Contains(message, "工具定义不合规") {
+		return pluginabi.NewError(pluginabi.ErrorCodeRequestScoped, refusalMessage(site.Name, code, status, requestID, message), http.StatusBadRequest)
+	}
+	switch code {
+	case "11128", "11-128":
+		return pluginabi.NewError(pluginabi.ErrorCodeRequestScoped, refusalMessage(site.Name, code, status, requestID, message), http.StatusBadRequest)
 	case "11101", "11115", "11133", "11159":
 		return pluginabi.NewError(pluginabi.ErrorCodeRequestScoped, refusalMessage(site.Name, code, status, requestID, message), http.StatusBadRequest)
 	case "11140":
-		// 11140 is a policy restriction, not an ordinary permission miss. CPA
-		// recognizes this 403 code as terminal, which prevents the same identity
-		// from being re-selected after the default cooldown.
-		failure := pluginabi.NewError("tos_violation", refusalMessage(site.Name, code, status, requestID, message), http.StatusForbidden)
-		failure.CredentialScoped = true
-		return failure
+		// 11140 is overloaded: device/account restriction, model rate limit and
+		// content review must be separated by message so a model throttle or a
+		// false-positive filter never terminally condemns a healthy account.
+		if containsAnyLower(lowerMessage, accountRestrictionMarkers) {
+			noteWorkBuddyRestriction(c)
+			return pluginabi.NewError(pluginabi.ErrorCodeRequestScoped, refusalMessage(site.Name, code, status, requestID, message), http.StatusForbidden)
+		}
+		if containsAnyLower(lowerMessage, modelSoftRateMarkers) {
+			err := pluginabi.NewError(pluginabi.ErrorCodeTransientRateLimit, refusalMessage(site.Name, code, status, requestID, message), http.StatusTooManyRequests)
+			err.RetryAfterSeconds = boundedCooldown(retryHint(r.headers, message, now), 2*time.Hour)
+			if err.RetryAfterSeconds == 0 {
+				err.RetryAfterSeconds = 30
+			}
+			return err
+		}
+		if containsAnyLower(lowerMessage, contentBlockMarkers) {
+			return pluginabi.NewError(pluginabi.ErrorCodeRequestScoped, refusalMessage(site.Name, code, status, requestID, message), http.StatusBadRequest)
+		}
+		return pluginabi.NewError(pluginabi.ErrorCodeRequestScoped, refusalMessage(site.Name, code, status, requestID, message), http.StatusForbidden)
 	case "6004":
 		err := pluginabi.NewError(pluginabi.ErrorCodeTransientRateLimit, refusalMessage(site.Name, code, status, requestID, message), http.StatusTooManyRequests)
-		err.RetryAfterSeconds = boundedCooldown(retryHint(r.headers, message, time.Now()), 2*time.Hour)
+		hint := retryHint(r.headers, message, now)
+		if hint <= 0 {
+			hint = replyRetryHint(reply)
+		}
+		err.RetryAfterSeconds = boundedCooldown(hint, 2*time.Hour)
 		return err
 	case "14003":
 		err := pluginabi.NewError(pluginabi.ErrorCodeTransientRateLimit, refusalMessage(site.Name, code, status, requestID, message), http.StatusTooManyRequests)
-		err.RetryAfterSeconds = boundedCooldown(retryHint(r.headers, message, time.Now()), 2*time.Hour)
+		hint := retryHint(r.headers, message, now)
+		if hint <= 0 {
+			hint = replyRetryHint(reply)
+		}
+		err.RetryAfterSeconds = boundedCooldown(hint, 2*time.Hour)
 		if err.RetryAfterSeconds == 0 {
 			err.RetryAfterSeconds = 30
 		}

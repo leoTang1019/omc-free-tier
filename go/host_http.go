@@ -38,6 +38,10 @@ func (s cpaSender) Do(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error)
 // should see. A cancellation is the caller's own, not the credential's: CPA reads
 // 499 as "the client closed the request" and does not rest the account for it.
 func transportFailure(err error) error {
+	var detail *pluginabi.Error
+	if errors.As(err, &detail) {
+		return detail
+	}
 	text := strings.ToLower(err.Error())
 	switch {
 	case strings.Contains(text, "context canceled"),

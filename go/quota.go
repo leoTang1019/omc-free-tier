@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/leoTang1019/omc-free-tier/internal/opencodezen"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
@@ -125,6 +126,12 @@ func quotaFetch(req pluginapi.QuotaFetchRequest, sender httpSender) (pluginapi.Q
 	if !ok {
 		return out, pluginabiError("invalid_auth", "invalid WorkBuddy credential", 401)
 	}
+	route, routeErr := resolveProxyRoute(req.StorageJSON, req.Metadata)
+	if routeErr != nil {
+		return out, pluginabiError(pluginabi.ErrorCodeRequestScoped,
+			"WorkBuddy proxy_url is invalid or uses an unsupported scheme (supported: http, https, socks5, socks5h, direct)", http.StatusBadRequest)
+	}
+	sender = senderForProxy(sender, route)
 	// The quota read never renews the credential. WorkBuddy rotates the refresh
 	// token on every use, and this call has no way to save the new one back, so a
 	// renewal here would spend a token the stored credential can no longer use.

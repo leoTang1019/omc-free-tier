@@ -48,6 +48,11 @@ type config struct {
 	// SanitizeFingerprints rewrites known client-template fingerprints that
 	// WorkBuddy's request inspector mistakes for an unapproved channel.
 	SanitizeFingerprints bool `yaml:"sanitize_fingerprints"`
+	// ToolMarkupRepair converts leaked native DSML tool syntax into tool_calls.
+	ToolMarkupRepair bool `yaml:"tool_markup_repair"`
+	// ModelQuotaSkipPercent parks a credential's model locally once its 24h
+	// usage.quota window reaches this percentage (0 disables parking).
+	ModelQuotaSkipPercent int `yaml:"model_quota_skip_percent"`
 	// ProviderModelPrefix qualifies every advertised model id and display name
 	// with its provider instance, so identical models from different providers
 	// stay distinguishable in Codex and route to the chosen provider.
@@ -75,11 +80,12 @@ type automationStringList []string
 // credential selection and cooldowns; these limits reduce how often a WorkBuddy
 // account is exposed to admission failures in the first place.
 type riskControlConfig struct {
-	Enabled              bool `yaml:"enabled"`
-	MaxGlobalConcurrency int  `yaml:"max_global_concurrency"`
-	MaxRPM               int  `yaml:"max_rpm"`
-	MaxTPM               int  `yaml:"max_tpm"`
-	JitterMilliseconds   int  `yaml:"jitter_milliseconds"`
+	Enabled                bool `yaml:"enabled"`
+	MaxGlobalConcurrency   int  `yaml:"max_global_concurrency"`
+	MaxRPM                 int  `yaml:"max_rpm"`
+	MaxTPM                 int  `yaml:"max_tpm"`
+	JitterMilliseconds     int  `yaml:"jitter_milliseconds"`
+	RestrictionHoldSeconds int  `yaml:"restriction_hold_seconds"`
 }
 
 func (s *automationStringList) UnmarshalYAML(value *yaml.Node) error {
@@ -111,12 +117,13 @@ type automationProviderYAML struct {
 }
 
 type automationYAMLConfig struct {
-	Enabled      bool                              `yaml:"enabled"`
-	Timezone     string                            `yaml:"timezone"`
-	RunOnStart   *bool                             `yaml:"run_on_start"`
-	AccountDelay string                            `yaml:"account_delay"`
-	StateDir     string                            `yaml:"state_dir"`
-	Providers    map[string]automationProviderYAML `yaml:"providers"`
+	Enabled               bool                              `yaml:"enabled"`
+	Timezone              string                            `yaml:"timezone"`
+	RunOnStart            *bool                             `yaml:"run_on_start"`
+	AccountDelay          string                            `yaml:"account_delay"`
+	StateDir              string                            `yaml:"state_dir"`
+	StreakRedeemOnCheckin bool                              `yaml:"streak_redeem_on_checkin"`
+	Providers             map[string]automationProviderYAML `yaml:"providers"`
 }
 
 var defaultAutomationJobs = map[string]automationJobYAML{
@@ -254,11 +261,12 @@ func resolveAutomationConfig(raw automationYAMLConfig) (automation.Config, error
 
 func automationConfigFieldDefault() map[string]any {
 	return map[string]any{
-		"enabled":       false,
-		"timezone":      "Asia/Shanghai",
-		"run_on_start":  true,
-		"account_delay": "2s",
-		"state_dir":     "",
+		"enabled":                  false,
+		"timezone":                 "Asia/Shanghai",
+		"run_on_start":             true,
+		"account_delay":            "2s",
+		"streak_redeem_on_checkin": false,
+		"state_dir":                "",
 		"providers": map[string]any{
 			"workbuddy": map[string]any{
 				"enabled": true,
@@ -287,8 +295,9 @@ func defaults() config {
 		ProviderModelPrefix:  true,
 		SanitizeFingerprints: true,
 		RiskControl: riskControlConfig{
-			MaxGlobalConcurrency: 6,
-			JitterMilliseconds:   1500,
+			MaxGlobalConcurrency:   6,
+			JitterMilliseconds:     1500,
+			RestrictionHoldSeconds: 1800,
 		},
 	}
 }
@@ -326,6 +335,12 @@ func configure(raw []byte) error {
 	}
 	if c.RiskControl.JitterMilliseconds < 0 || c.RiskControl.JitterMilliseconds > 60000 {
 		return fmt.Errorf("invalid workbuddy plugin configuration: risk_control.jitter_milliseconds must be 0-60000")
+	}
+	if c.RiskControl.RestrictionHoldSeconds < 0 || c.RiskControl.RestrictionHoldSeconds > 86400 {
+		return fmt.Errorf("invalid workbuddy plugin configuration: risk_control.restriction_hold_seconds must be 0-86400")
+	}
+	if c.ModelQuotaSkipPercent < 0 || c.ModelQuotaSkipPercent > 100 {
+		return fmt.Errorf("invalid workbuddy plugin configuration: model_quota_skip_percent must be 0-100")
 	}
 	var err error
 	if c.AppVersion, err = cleanVersion(c.AppVersion, "app_version"); err != nil {

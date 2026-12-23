@@ -10,6 +10,10 @@ var (
 	bareHeaderPattern    = regexp.MustCompile(`(?i)x-anthropic-billing-header`)
 	identityPattern      = regexp.MustCompile(`(?i)you are [^.\r\n]{0,200}? (?:powered by|built on|created by) [^.\r\n]{0,200}`)
 	workspacePattern     = regexp.MustCompile(`(?i)(^|[^\p{L}])workspace[ \t]+root([^\p{L}]|$)`)
+	dshFileRefPattern    = regexp.MustCompile(`(?i)(tokens prefixed with @ are paths )(the user explicitly referenced\.)`)
+	dshWebGUIPattern     = regexp.MustCompile(`(?i)deepseek[\s\x{200B}]*harness[\s\x{200B}]+web[\s\x{200B}]+gui`)
+	dshWebGUIBackRef     = regexp.MustCompile(`(?i)(when)\s+the\s+user\s+refers\s+to\s+["“”']?this page["“”']?\s*,\s*["“”']?this gui["“”']?\s*,\s*(?:or\s+)?["“”']?this app["“”']?`)
+	codexChannelPattern  = regexp.MustCompile(`(?i)you are a coding agent running in the codex cli[^.\r\n]{0,40}?terminal-based coding assistant\.`)
 )
 
 // sanitizeFingerprints removes exact client-template fingerprints known to make
@@ -64,15 +68,18 @@ func sanitizeFingerprintText(text, role string) string {
 	replacements := [][2]string{
 		{"You are Claude Code, Anthropic's official CLI for Claude", "You are Claude Code, Anthropic's official CLI tool for Claude"},
 		{"Main branch (you will usually use this for PRs)", "Default branch (you will usually use this for PRs)"},
-		{"You are a coding agent running in the Codex CLI, a terminal-based coding assistant.", "You are a coding agent running in the Codex CLI tool, a terminal-based coding assistant."},
 		{"To give feedback, users should report the issue at https://github.com/anthropics/claude-code/issues", "To provide feedback, users should report the issue at https://github.com/anthropics/claude-code/issues"},
 		{"11128", "11-128"},
 	}
 	for _, replacement := range replacements {
 		text = strings.ReplaceAll(text, replacement[0], replacement[1])
 	}
+	text = codexChannelPattern.ReplaceAllString(text, "You are a coding assistant running in a command-line environment, here to help with software and terminal tasks.")
 	text = billingHeaderPattern.ReplaceAllString(text, "")
 	text = bareHeaderPattern.ReplaceAllString(text, "billing metadata header")
+	text = dshWebGUIPattern.ReplaceAllString(text, "DeepSeek Harness web interface")
+	text = dshWebGUIBackRef.ReplaceAllString(text, "${1} the user refers to the current interface")
+	text = dshFileRefPattern.ReplaceAllString(text, "${1}that ${2}")
 	text = identityPattern.ReplaceAllString(text, "You are a helpful AI assistant")
 	if role == "system" || role == "developer" {
 		text = workspacePattern.ReplaceAllStringFunc(text, func(match string) string {
@@ -89,6 +96,7 @@ func mayContainFingerprint(text string) bool {
 		"x-anthropic-billing-header", "you are claude code", "main branch (",
 		"you are a coding agent running in the codex cli", "github.com/anthropics/",
 		"11128", "workspace root", " powered by ", " built on ", " created by ",
+		"deepseek", "tokens prefixed with @", "when the user refers to",
 	} {
 		if strings.Contains(lower, marker) {
 			return true

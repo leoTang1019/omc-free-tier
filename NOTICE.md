@@ -49,6 +49,38 @@ The automation framework itself (`go/automation/`) is original code designed in
 this project to host WorkBuddy and future vendor integrations behind one
 scheduler, credential bridge, persistence layer and management API.
 
+## WorkBuddy payload and stream compatibility sources
+
+Tool parameter/schema normalization (`go/tool_schema.go`), tool pairing repair
+(`go/tool_pairing.go`), inline think-tag lifting (`go/thinktag.go`), opt-in DSML
+tool markup repair (`go/dsml.go`, `go/stream_rewrite.go`) and related reasoning
+effort / error-classification rules are adapted from the MIT-licensed
+`misakano7545/workbuddy2api-panel` project
+(https://github.com/misakano7545/workbuddy2api-panel). The upstream project is
+MIT-licensed with the following notices:
+
+Copyright (c) 2026 Sliverkiss (original project: https://github.com/Sliverkiss/workbuddy2api)
+Copyright (c) 2026 linguo2625469 (fork: https://github.com/linguo2625469/workbuddy2api-panel)
+Copyright (c) 2026 misakano7545 (this fork: https://github.com/misakano7545/workbuddy2api-panel)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 ## SenseNova protocol references
 
 The SenseNova provider (`go/sensenova_*.go`) is independent Go code built against

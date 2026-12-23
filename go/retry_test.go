@@ -177,7 +177,7 @@ func TestWorkBuddyErrorScopes(t *testing.T) {
 		{`{"code":11128,"msg":"unknown refusal"}`, 400, "request_scoped"},
 		{`{"code":11128}`, 400, "request_scoped"},
 		{`{"error":{"internal_code":11128,"message":"First message is not system prompt."}}`, 400, "request_scoped"},
-		{`{"code":11140,"msg":"account restricted"}`, 403, "tos_violation"},
+		{`{"code":11140,"msg":"account restricted"}`, 403, "request_scoped"},
 		{`{"error":{"code":"400001","internal_code":"11159","message":"invalid signature"}}`, 400, "request_scoped"},
 		{`{"code":11133,"msg":"Invalid request parameters"}`, 400, "request_scoped"},
 		{`{"code":11101,"msg":"invalid authentication credentials"}`, 400, "request_scoped"},
@@ -186,7 +186,7 @@ func TestWorkBuddyErrorScopes(t *testing.T) {
 	} {
 		err := upstreamResponse{credential: testAccount(t), status: 200}.httpFailure([]byte(tc.body))
 		var detail *pluginabi.Error
-		if !errors.As(err, &detail) || detail.Code != tc.scope || detail.HTTPStatus != tc.status || detail.CredentialScoped != (tc.scope == "tos_violation") || detail.Retryable {
+		if !errors.As(err, &detail) || detail.Code != tc.scope || detail.HTTPStatus != tc.status || detail.CredentialScoped || detail.Retryable {
 			t.Errorf("%s: %#v", tc.body, err)
 			continue
 		}
