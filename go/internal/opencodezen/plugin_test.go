@@ -16,6 +16,15 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
+func configure(raw []byte) error {
+	next, err := parseConfig(raw)
+	if err != nil {
+		return err
+	}
+	applyConfig(next)
+	return nil
+}
+
 type fakeSender struct {
 	mu    sync.Mutex
 	calls []pluginapi.HTTPRequest

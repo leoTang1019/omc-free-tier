@@ -74,6 +74,16 @@
       multi: false,
       description: "免密公共凭证，只需添加一次；重复添加会替换现有公共凭证。"
     },
+    "opencode-go": {
+      id: "opencode-go",
+      name: "OpenCode Go",
+      region: "Go 订阅",
+      logo: "opencode-go.png",
+      auth: "oauth",
+      authLabel: "设备码 OAuth",
+      multi: true,
+      description: "OpenCode Go / Go Plus / Go Teams 订阅设备码 OAuth 授权，支持多个账号与 5h / 周 / 月额度查询。"
+    },
     "minimax-code": {
       id: "minimax-code",
       name: "MiniMax Code",
@@ -95,7 +105,7 @@
       description: "通过本机独立浏览器窗口登录 Google AI Studio，支持多个账号；-build 代码助手模型默认停用。"
     }
   };
-  var PROVIDER_ORDER = ["workbuddy", "workbuddy-ai", "sensenova", "modelscope", "opencode-zen-free", "minimax-code", "aistudio2api"];
+  var PROVIDER_ORDER = ["workbuddy", "workbuddy-ai", "sensenova", "modelscope", "opencode-zen-free", "opencode-go", "minimax-code", "aistudio2api"];
   var VIEW_NAMES = { overview: 1, providers: 1, models: 1, automation: 1 };
   var PROVIDER_TABS = { credentials: 1, config: 1 };
   var AUTOMATION_TABS = { schedule: 1, accounts: 1, runs: 1 };
@@ -566,6 +576,7 @@
     if (providerId === "sensenova") return "sensenova";
     if (providerId === "modelscope") return "modelscope";
     if (providerId === "opencode-zen-free") return "opencode_zen";
+    if (providerId === "opencode-go") return "opencode_go";
     if (providerId === "minimax-code") return "minimax_code";
     if (providerId === "aistudio2api" || providerId === "aistudio" || providerId === "google-aistudio") return "aistudio2api";
     return providerId;
@@ -579,6 +590,7 @@
     else if (key === "sensenova") list = (cfg.sensenova && cfg.sensenova.exclude_models) || [];
     else if (key === "modelscope") list = (cfg.modelscope && cfg.modelscope.exclude_models) || [];
     else if (key === "opencode_zen") list = (cfg.opencode_zen && cfg.opencode_zen.exclude_models) || [];
+    else if (key === "opencode_go") list = (cfg.opencode_go && cfg.opencode_go.exclude_models) || [];
     else if (key === "minimax_code") list = (cfg.minimax_code && cfg.minimax_code.exclude_models) || [];
     else if (key === "aistudio2api") list = (cfg.aistudio2api && cfg.aistudio2api.exclude_models) || [];
     return Array.isArray(list) ? list.map(lower).filter(Boolean) : [];
@@ -672,6 +684,7 @@
     var sv = cfg.sensenova || {};
     var ms = cfg.modelscope || {};
     var oz = cfg.opencode_zen || {};
+    var og = cfg.opencode_go || {};
     var mm = cfg.minimax_code || {};
     var ai = cfg.aistudio2api || {};
     state.settingsDraft = {
@@ -693,6 +706,14 @@
       opencode_zen: {
         max_concurrency: oz.max_concurrency !== undefined && oz.max_concurrency !== null ? oz.max_concurrency : 2,
         opencode_version: oz.opencode_version || "2.2.5"
+      },
+      opencode_go: {
+        max_concurrency: og.max_concurrency !== undefined && og.max_concurrency !== null ? og.max_concurrency : 2,
+        session_id: og.session_id || "cpa-main",
+        user_agent: og.user_agent || "opencode/1.2.0",
+        base_url: og.base_url || "https://opencode.ai/inference/go",
+        console_url: og.console_url || "https://opencode.ai/console",
+        plan: og.plan || "auto"
       },
       minimax_code: {
         max_concurrency: mm.max_concurrency !== undefined && mm.max_concurrency !== null ? mm.max_concurrency : 2,
@@ -719,6 +740,7 @@
         sensenova: getExcludeList(cfg, "sensenova"),
         modelscope: getExcludeList(cfg, "modelscope"),
         opencode_zen: getExcludeList(cfg, "opencode-zen-free"),
+        opencode_go: getExcludeList(cfg, "opencode-go"),
         minimax_code: getExcludeList(cfg, "minimax-code"),
         aistudio2api: getExcludeList(cfg, "aistudio2api")
       }
@@ -743,6 +765,7 @@
     if (provider === "sensenova") return "sensenova";
     if (provider === "modelscope") return "modelscope";
     if (provider === "opencode-zen-free") return "opencode-zen-free";
+    if (provider === "opencode-go" || provider === "opencode-go-oauth") return "opencode-go";
     if (provider === "minimax-code" || provider === "minimax-code-global" || provider === "minimax" || provider === "mcode") return "minimax-code";
     if (provider === "aistudio2api" || provider === "aistudio" || provider === "google-aistudio") return "aistudio2api";
     return "";
@@ -1440,7 +1463,7 @@
     var models = providerCatalog(id).models || [];
     var enabledModels = models.filter(function (model) { return !modelDisabledInCfg(id, model.id); }).length;
 
-    ["btnAddWorkbuddy", "btnAddWorkbuddyAI", "btnAddMiniMax", "btnAddMiniMaxGlobal", "btnAddAIStudio", "btnShowSenseForm", "btnShowModelScopeForm"].forEach(function (buttonId) {
+    ["btnAddWorkbuddy", "btnAddWorkbuddyAI", "btnAddMiniMax", "btnAddMiniMaxGlobal", "btnAddAIStudio", "btnAddOpenCodeGo", "btnShowSenseForm", "btnShowModelScopeForm"].forEach(function (buttonId) {
       var btn = $(buttonId);
       if (btn) btn.hidden = true;
     });
@@ -1451,6 +1474,7 @@
       if ($("btnAddMiniMaxGlobal")) $("btnAddMiniMaxGlobal").hidden = false;
     }
     if (id === "aistudio2api" && $("btnAddAIStudio")) $("btnAddAIStudio").hidden = false;
+    if (id === "opencode-go" && $("btnAddOpenCodeGo")) $("btnAddOpenCodeGo").hidden = false;
     if (id === "sensenova" && $("btnShowSenseForm")) $("btnShowSenseForm").hidden = false;
     if (id === "modelscope" && $("btnShowModelScopeForm")) $("btnShowModelScopeForm").hidden = false;
     var oauthBox = $("oauthFlow");
@@ -2326,6 +2350,7 @@
       sensenova: { exclude_models: draft.exclude.sensenova.slice() },
       modelscope: { exclude_models: draft.exclude.modelscope.slice() },
       opencode_zen: { exclude_models: draft.exclude.opencode_zen.slice() },
+      opencode_go: { exclude_models: draft.exclude.opencode_go.slice() },
       minimax_code: { exclude_models: draft.exclude.minimax_code.slice() },
       aistudio2api: { exclude_models: draft.exclude.aistudio2api.slice() }
     };
@@ -3126,6 +3151,26 @@
       settingsField("最低 OpenCode 版本（opencode_version）", settingsTextInput(draft.opencode_zen.opencode_version, "2.2.5", function (v) { draft.opencode_zen.opencode_version = v; }))
     );
 
+    var ogPlanSelect = el("select", {});
+    [["auto", "自动识别"], ["go", "Go"], ["go-plus", "Go Plus"], ["go-teams", "Go Teams"]].forEach(function (pair) {
+      ogPlanSelect.appendChild(el("option", { value: pair[0], text: pair[1] }));
+    });
+    ogPlanSelect.value = draft.opencode_go.plan;
+    ogPlanSelect.dataset.settingsField = "1";
+    ogPlanSelect.addEventListener("change", function () { draft.opencode_go.plan = ogPlanSelect.value; markSettingsDirty(); });
+    var ogCard = el("article", { class: "settings-card" },
+      el("div", { class: "settings-card-head" },
+        el("img", { src: resourceURL("opencode-go.png"), alt: "" }),
+        el("div", {}, el("strong", { text: "OpenCode Go" }), el("span", { text: "Go 订阅 · 设备码 OAuth · 实时额度" }))
+      ),
+      settingsField("每凭证最大并发", settingsNumberInput(draft.opencode_go.max_concurrency, function (v) { draft.opencode_go.max_concurrency = v; })),
+      settingsField("会话标识（session_id）", settingsTextInput(draft.opencode_go.session_id, "cpa-main", function (v) { draft.opencode_go.session_id = v; })),
+      settingsField("User-Agent", settingsTextInput(draft.opencode_go.user_agent, "opencode/1.2.0", function (v) { draft.opencode_go.user_agent = v; })),
+      settingsField("套餐标注（plan）", ogPlanSelect),
+      settingsField("Inference Base URL", settingsTextInput(draft.opencode_go.base_url, "https://opencode.ai/inference/go", function (v) { draft.opencode_go.base_url = v; })),
+      settingsField("Console URL", settingsTextInput(draft.opencode_go.console_url, "https://opencode.ai/console", function (v) { draft.opencode_go.console_url = v; }))
+    );
+
     var mmRegionSelect = el("select", {});
     [["cn", "中国版（account.minimax.cn）"], ["global", "国际版（account.minimax.io）"]].forEach(function (pair) {
       mmRegionSelect.appendChild(el("option", { value: pair[0], text: pair[1] }));
@@ -3165,6 +3210,7 @@
     else if (providerId === "sensenova") root.appendChild(snCard);
     else if (providerId === "modelscope") root.appendChild(msCard);
     else if (providerId === "opencode-zen-free") root.appendChild(ozCard);
+    else if (providerId === "opencode-go") root.appendChild(ogCard);
     else if (providerId === "minimax-code") root.appendChild(mmCard);
     else if (providerId === "aistudio2api") root.appendChild(aiCard);
   }
@@ -3176,6 +3222,7 @@
     var snMax = Number(draft.sensenova.max_concurrency);
     var msMax = Number(draft.modelscope.max_concurrency);
     var ozMax = Number(draft.opencode_zen.max_concurrency);
+    var ogMax = Number(draft.opencode_go.max_concurrency);
     var mmMax = Number(draft.minimax_code.max_concurrency);
     var aiPerAccount = Number(draft.aistudio2api.per_account_concurrency);
     var aiMaxWorkers = Number(draft.aistudio2api.max_active_workers);
@@ -3191,6 +3238,9 @@
     if (!isFinite(ozMax) || ozMax < 1 || ozMax > 100 || Math.floor(ozMax) !== ozMax) {
       showBanner("err", "OpenCode Zen 并发数必须是 1–100 的整数"); return;
     }
+    if (!isFinite(ogMax) || ogMax < 1 || ogMax > 100 || Math.floor(ogMax) !== ogMax) {
+      showBanner("err", "OpenCode Go 并发数必须是 1–100 的整数"); return;
+    }
     if (!isFinite(mmMax) || mmMax < 1 || mmMax > 100 || Math.floor(mmMax) !== mmMax) {
       showBanner("err", "MiniMax Code 并发数必须是 1–100 的整数"); return;
     }
@@ -3203,14 +3253,21 @@
     var appVersion = trim(draft.workbuddy.app_version);
     var cliVersion = trim(draft.workbuddy.cli_version);
     var opencodeVersion = trim(draft.opencode_zen.opencode_version);
+    var openCodeGoSession = trim(draft.opencode_go.session_id);
+    var openCodeGoUserAgent = trim(draft.opencode_go.user_agent);
+    var openCodeGoBaseURL = trim(draft.opencode_go.base_url);
+    var openCodeGoConsoleURL = trim(draft.opencode_go.console_url);
     var baseURL = trim(draft.sensenova.base_url);
     var msBaseURL = trim(draft.modelscope.base_url);
     var mmBaseURL = trim(draft.minimax_code.base_url);
     var aiProxy = trim(draft.aistudio2api.proxy);
     var aiDataDir = trim(draft.aistudio2api.data_dir);
     if (!appVersion || !cliVersion || !opencodeVersion) { showBanner("err", "版本字段不能为空"); return; }
+    if (!openCodeGoSession || !openCodeGoUserAgent) { showBanner("err", "OpenCode Go 会话标识与 User-Agent 不能为空"); return; }
     if (!/^https?:\/\/[^/\s]+/i.test(baseURL)) { showBanner("err", "SenseNova Base URL 必须是 http(s) 地址"); return; }
     if (!/^https?:\/\/[^/\s]+/i.test(msBaseURL)) { showBanner("err", "ModelScope Base URL 必须是 http(s) 地址"); return; }
+    if (!/^https:\/\/[^/\s]+/i.test(openCodeGoBaseURL)) { showBanner("err", "OpenCode Go Base URL 必须是 HTTPS 地址"); return; }
+    if (!/^https:\/\/[^/\s]+/i.test(openCodeGoConsoleURL)) { showBanner("err", "OpenCode Go Console URL 必须是 HTTPS 地址"); return; }
     if (mmBaseURL && !/^https?:\/\/[^/\s]+/i.test(mmBaseURL)) { showBanner("err", "MiniMax Code Base URL 必须是 http(s) 地址"); return; }
     if (aiProxy && !/^(https?|socks5h?):\/\/[^/\s]+/i.test(aiProxy)) { showBanner("err", "Google AI Studio 代理必须是 http(s) 或 socks5 地址"); return; }
     state.settingsSaving = true;
@@ -3226,6 +3283,14 @@
         sensenova: { max_concurrency: snMax, base_url: baseURL },
         modelscope: { max_concurrency: msMax, base_url: msBaseURL },
         opencode_zen: { max_concurrency: ozMax, opencode_version: opencodeVersion },
+        opencode_go: {
+          max_concurrency: ogMax,
+          session_id: openCodeGoSession,
+          user_agent: openCodeGoUserAgent,
+          base_url: openCodeGoBaseURL,
+          console_url: openCodeGoConsoleURL,
+          plan: draft.opencode_go.plan
+        },
         minimax_code: { max_concurrency: mmMax, region: draft.minimax_code.region, base_url: mmBaseURL },
         aistudio2api: {
           data_dir: aiDataDir,
@@ -3359,7 +3424,7 @@
     if (saveSettingsBtn) saveSettingsBtn.disabled = busy || !state.settingsDirty || !state.settingsDraft;
     var reloadSettingsBtn = $("btnReloadSettings");
     if (reloadSettingsBtn) reloadSettingsBtn.disabled = busy || !state.settingsDirty;
-    ["btnAddWorkbuddy", "btnAddWorkbuddyAI", "btnAddMiniMax", "btnAddMiniMaxGlobal", "btnAddAIStudio"].forEach(function (id) {
+    ["btnAddWorkbuddy", "btnAddWorkbuddyAI", "btnAddMiniMax", "btnAddMiniMaxGlobal", "btnAddAIStudio", "btnAddOpenCodeGo"].forEach(function (id) {
       var btn = $(id);
       if (btn) btn.disabled = busy || state.oauthBusy;
     });
@@ -3937,6 +4002,8 @@
     if (addMiniMaxGlobal) addMiniMaxGlobal.addEventListener("click", function () { startOAuth("minimax-code-global"); });
     var addAIStudio = $("btnAddAIStudio");
     if (addAIStudio) addAIStudio.addEventListener("click", function () { startOAuth("aistudio2api"); });
+    var addOpenCodeGo = $("btnAddOpenCodeGo");
+    if (addOpenCodeGo) addOpenCodeGo.addEventListener("click", function () { startOAuth("opencode-go"); });
     var oauthCancel = $("oauthFlowCancel");
     if (oauthCancel) oauthCancel.addEventListener("click", function () {
       cancelOAuthFlow(false);

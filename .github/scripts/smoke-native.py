@@ -17,13 +17,14 @@ OAUTH_ENTRIES = (
     ("workbuddy", "WorkBuddy", "workbuddy.svg"),
     ("workbuddy-ai", "WorkBuddy AI", "codebuddy-color.svg"),
     ("opencode-zen-free", "OpenCode Zen Free", "zen.png"),
+    ("opencode-go", "OpenCode Go", "opencode-go.png"),
     ("minimax-code", "MiniMax Code", "minimax.png"),
     ("minimax-code-global", "MiniMax Code Global", "minimax.png"),
     ("aistudio2api", "Google AI Studio", "aistudio.svg"),
 )
 OAUTH_IDENTIFIER = "workbuddy"
 EXECUTOR_PROVIDER = "sensenova"
-CREDENTIAL_PROVIDERS = ("workbuddy", "opencode-zen-free", "sensenova", "modelscope", "minimax-code", "aistudio2api")
+CREDENTIAL_PROVIDERS = ("workbuddy", "opencode-zen-free", "opencode-go", "sensenova", "modelscope", "minimax-code", "aistudio2api")
 # Served artwork is compared against the embedded sources, so a stale or
 # swapped deployment cannot pass. Provider marks may be SVG or PNG.
 ASSETS = (
@@ -31,6 +32,7 @@ ASSETS = (
     ("workbuddy.svg", "image/svg+xml"),
     ("codebuddy-color.svg", "image/svg+xml"),
     ("zen.png", "image/png"),
+    ("opencode-go.png", "image/png"),
     ("sensenova.png", "image/png"),
     ("modelscope.svg", "image/svg+xml"),
     ("minimax.png", "image/png"),
@@ -123,7 +125,7 @@ def smoke(library, version, descriptor):
                 raise ValueError(f"native {method} must name the API-key provider {EXECUTOR_PROVIDER}")
         management = rpc("management.register", {})
         resources = management["resources"]
-        expected_resources = ["/logo.png", "/workbuddy.svg", "/codebuddy-color.svg", "/zen.png", "/sensenova.png", "/modelscope.svg", "/minimax.png", "/aistudio.svg", "/omc.json", "/aistudio-login", "/automation", "/automation.css", "/automation.js"]
+        expected_resources = ["/logo.png", "/workbuddy.svg", "/codebuddy-color.svg", "/zen.png", "/opencode-go.png", "/sensenova.png", "/modelscope.svg", "/minimax.png", "/aistudio.svg", "/omc.json", "/aistudio-login", "/automation", "/automation.css", "/automation.js"]
         if [entry["path"] for entry in resources] != expected_resources:
             raise ValueError("native public resources must declare exactly the expected assets and automation console")
         menus = {entry["path"]: entry.get("menu", "") for entry in resources}

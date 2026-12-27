@@ -41,12 +41,12 @@ func getMiniMaxCodeConfig() miniMaxCodeConfig {
 	return currentMiniMaxCodeConfig
 }
 
-func configureMiniMaxCode(raw []byte) error {
+func prepareMiniMaxCodeConfig(raw []byte) (func(), error) {
 	next := defaultMiniMaxCodeConfig()
 	if len(raw) > 0 {
 		var root map[string]yaml.Node
 		if err := yaml.Unmarshal(raw, &root); err != nil {
-			return fmt.Errorf("invalid plugin configuration")
+			return nil, fmt.Errorf("invalid plugin configuration")
 		}
 		if node, ok := root["minimax_code"]; ok && node.Kind != 0 {
 			var overlay struct {
@@ -56,7 +56,7 @@ func configureMiniMaxCode(raw []byte) error {
 				ExcludeModels  []string `yaml:"exclude_models"`
 			}
 			if err := node.Decode(&overlay); err != nil {
-				return fmt.Errorf("invalid minimax_code plugin configuration")
+				return nil, fmt.Errorf("invalid minimax_code plugin configuration")
 			}
 			if overlay.MaxConcurrency != nil {
 				next.MaxConcurrency = *overlay.MaxConcurrency
@@ -73,25 +73,26 @@ func configureMiniMaxCode(raw []byte) error {
 		}
 	}
 	if next.MaxConcurrency < 1 || next.MaxConcurrency > 100 {
-		return fmt.Errorf("invalid minimax_code plugin configuration: max_concurrency must be 1-100")
+		return nil, fmt.Errorf("invalid minimax_code plugin configuration: max_concurrency must be 1-100")
 	}
 	region, ok := normalizeMiniMaxCodeRegion(next.Region)
 	if !ok {
-		return fmt.Errorf("invalid minimax_code plugin configuration: region must be cn or global")
+		return nil, fmt.Errorf("invalid minimax_code plugin configuration: region must be cn or global")
 	}
 	next.Region = region
 	base, err := cleanMiniMaxCodeBaseURL(next.BaseURL)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	next.BaseURL = base
 	if next.ExcludeModels, err = cleanMiniMaxCodeModelList(next.ExcludeModels); err != nil {
-		return err
+		return nil, err
 	}
-	miniMaxCodeConfigMu.Lock()
-	currentMiniMaxCodeConfig = next
-	miniMaxCodeConfigMu.Unlock()
-	return nil
+	return func() {
+		miniMaxCodeConfigMu.Lock()
+		currentMiniMaxCodeConfig = next
+		miniMaxCodeConfigMu.Unlock()
+	}, nil
 }
 
 func normalizeMiniMaxCodeRegion(raw string) (string, bool) {

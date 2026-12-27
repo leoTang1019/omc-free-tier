@@ -90,7 +90,7 @@ func TestDisabledModelsAreFilteredAndCatalogued(t *testing.T) {
 	resetSenseNovaTestState(t)
 	resetModelScopeTestState(t)
 	t.Cleanup(func() { _ = configure(nil) })
-	if err := configure([]byte("disabled_models: [sensenova:glm-5.3, workbuddy:glm-5.3, modelscope:Qwen/Qwen3.5-27B, opencode-zen-free:big-pickle]\n")); err != nil {
+	if err := configure([]byte("disabled_models: [sensenova:glm-5.3, workbuddy:glm-5.3, modelscope:Qwen/Qwen3.5-27B, opencode-zen-free:big-pickle, opencode-go:glm-5.3]\n")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -165,7 +165,7 @@ func TestDisabledModelsAreFilteredAndCatalogued(t *testing.T) {
 	if err := json.Unmarshal(resp.Body, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Providers) != 7 {
+	if len(catalog.Providers) != 8 {
 		t.Fatalf("catalog providers = %+v", catalog.Providers)
 	}
 	byID := map[string]consoleProviderModels{}
@@ -180,6 +180,9 @@ func TestDisabledModelsAreFilteredAndCatalogued(t *testing.T) {
 	}
 	if !providerModelDisabled(byID["opencode-zen-free"], "big-pickle") {
 		t.Fatal("OpenCode Zen catalog did not include disabled model")
+	}
+	if !providerModelDisabled(byID["opencode-go"], "glm-5.3") {
+		t.Fatal("OpenCode Go catalog did not include disabled model")
 	}
 	if !providerModelDisabled(byID[modelScopeProvider], "qwen/qwen3.5-27b") {
 		t.Fatal("ModelScope catalog did not mark disabled model")
@@ -211,7 +214,7 @@ func TestDisabledProvidersBlockKeyedProvidersAndOpenCodeZen(t *testing.T) {
 	resetSenseNovaTestState(t)
 	resetModelScopeTestState(t)
 	t.Cleanup(func() { _ = configure(nil) })
-	if err := configure([]byte("disabled_providers: [sensenova, modelscope, opencode-zen-free]\n")); err != nil {
+	if err := configure([]byte("disabled_providers: [sensenova, modelscope, opencode-zen-free, opencode-go]\n")); err != nil {
 		t.Fatal(err)
 	}
 	sender := &fakeSender{}
@@ -245,6 +248,17 @@ func TestDisabledProvidersBlockKeyedProvidersAndOpenCodeZen(t *testing.T) {
 	if detail.Code != "unknown_model" {
 		t.Fatalf("disabled OpenCode Zen execution = %+v", detail)
 	}
+	if models := openCodeGoStaticModels(); len(models.Models) != 0 {
+		t.Fatalf("disabled OpenCode Go static models = %+v", models.Models)
+	}
+	before := sender.count()
+	if models, err := openCodeGoModelsForAuth(pluginapi.AuthModelRequest{StorageJSON: []byte(`{"type":"opencode-go","api_key":"oc_sk_test"}`)}, sender); err != nil || len(models.Models) != 0 || sender.count() != before {
+		t.Fatalf("disabled OpenCode Go models = %+v err=%v calls=%d", models.Models, err, sender.count())
+	}
+	detail = pluginError(t, openCodeGoDisabledModelError("glm-5.3"))
+	if detail.Code != "unknown_model" {
+		t.Fatalf("disabled OpenCode Go execution = %+v", detail)
+	}
 
 	res, err := handleMethod("management.handle", mustJSON(t, map[string]any{
 		"Method": http.MethodGet,
@@ -260,7 +274,7 @@ func TestDisabledProvidersBlockKeyedProvidersAndOpenCodeZen(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, provider := range catalog.Providers {
-		if (provider.ID == senseNovaProvider || provider.ID == modelScopeProvider || provider.ID == "opencode-zen-free") && provider.Enabled {
+		if (provider.ID == senseNovaProvider || provider.ID == modelScopeProvider || provider.ID == "opencode-zen-free" || provider.ID == "opencode-go") && provider.Enabled {
 			t.Fatalf("disabled provider %s reported enabled in catalog", provider.ID)
 		}
 	}

@@ -1,10 +1,10 @@
 # Contributing to OMC Free Tier
 
 `omc-free-tier` is part of the [Oh-My-CPA](https://github.com/WizisCool/oh-my-cpa)
-ecosystem. It is a multi-provider free-tier plugin for CLIProxyAPI (CPA), covering
-WorkBuddy and WorkBuddy AI OAuth, SenseNova API-key accounts, and OpenCode Zen Free
-keyless access, with model discovery, OpenAI-compatible execution and normalized
-quota metadata.
+ecosystem. It is a multi-provider AI plugin for CLIProxyAPI (CPA), covering
+WorkBuddy and WorkBuddy AI OAuth, SenseNova API-key accounts, OpenCode Zen Free
+keyless access, OpenCode Go subscriptions and the other bundled providers, with
+model discovery, OpenAI-compatible execution and normalized quota metadata.
 
 We welcome issues, feedback, and pull requests. Please adhere to the ecosystem
 standards described below.
@@ -119,16 +119,17 @@ Verification:
 - **No flaky sleeps**: Use synchronous channels or dependency injection instead of
   `time.Sleep`.
 - **No real accounts**: A live WorkBuddy or WorkBuddy AI login is operator
-  verification, as are live SenseNova API-key calls and live OpenCode Zen calls.
+  verification, as are live SenseNova API-key calls and live OpenCode Zen/Go calls.
   Record them in the commit body when you run them, and never commit tokens, API
   keys, enterprise ids or auth files they produce.
 - **Two builds, one path**: A change to sign-in, model listing or request building
   should cover both entries, including what differs between them: the international
   build's text-only GLM models, and the China build's Messages-only Claude models.
-- **Three providers, one dispatch**: changes to auth parsing, model discovery,
-  execution or quota routing must keep `workbuddy`, `sensenova` and
-  `opencode-zen-free` isolated. SenseNova credentials are API-key files and must not
-  be exposed through logs, public resources or OAuth login cards.
+- **Multi-provider dispatch**: changes to auth parsing, model discovery, execution
+  or quota routing must keep `workbuddy`, `sensenova`, `opencode-zen-free` and
+  `opencode-go` isolated. SenseNova credentials are API-key files and must not be
+  exposed through logs, public resources or OAuth login cards; OpenCode Go keeps
+  OAuth tokens in `StorageJSON` and never copies them into metadata.
 - **CPA ABI safety**:
   - Catch panics and return `pluginabi.Error` with machine codes and HTTP status.
   - Do not expose raw token bytes, auth directory paths, or upstream network errors
@@ -150,11 +151,12 @@ Verification:
 - **Domain vocabulary**: Preserve exact upstream and CPA terminology:
   - Plugin identifier: `omc-free-tier`
   - Credential provider identifiers: `workbuddy`, `sensenova`,
-    `opencode-zen-free`
+    `opencode-zen-free`, `opencode-go`
   - Build names: `WorkBuddy` (`workbuddy`, the China build), `WorkBuddy AI`
     (`workbuddy-ai`, the international build)
   - Service names: `SenseNova` (public beta, API key), `OpenCode Zen Free`
-    (keyless public credential)
+    (keyless public credential), `OpenCode Go` (Go / Go Plus / Go Teams
+    subscription)
   - Credential fields: `site` (the signing build), `oauth_provider` (the same value)
   - Token names: access token, refresh token
   - Billing terms: credits, extra credits, prepaid balance, plan cycle

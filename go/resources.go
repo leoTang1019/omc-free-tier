@@ -30,6 +30,9 @@ const workbuddyMark = "workbuddy.svg"
 // zenMark is OpenCode Zen's own mark, carried by its keyless sign-in card.
 const zenMark = "zen.png"
 
+// openCodeGoMark is the OpenCode Go sign-in card mark.
+const openCodeGoMark = "opencode-go.png"
+
 // senseNovaMark is SenseNova's mark, published for diagnostics and future
 // account-management surfaces. SenseNova uses API-key auth files, not OAuth.
 const senseNovaMark = "sensenova.png"
@@ -62,6 +65,9 @@ var codebuddyLogo []byte
 //go:embed assets/zen.png
 var zenLogoPNG []byte
 
+//go:embed assets/opencode-go.png
+var openCodeGoLogoPNG []byte
+
 //go:embed assets/sensenova.png
 var senseNovaLogoPNG []byte
 
@@ -90,7 +96,7 @@ func resourceAssetURL(name string) string {
 	switch name {
 	case pluginLogo, workbuddyMark, aiLogo:
 		return publicAssetBaseURL + name
-	case zenMark, senseNovaMark, modelScopeMark, minimaxMark, aiStudioMark:
+	case zenMark, openCodeGoMark, senseNovaMark, modelScopeMark, minimaxMark, aiStudioMark:
 		return publicAssetBaseURL + name
 	default:
 		return ""
@@ -114,6 +120,9 @@ func handleManagementResource(req pluginapi.ManagementRequest) (pluginapi.Manage
 		body = codebuddyLogo
 	case resourcePrefix + "/" + zenMark:
 		body = zenLogoPNG
+		contentType = "image/png"
+	case resourcePrefix + "/" + openCodeGoMark:
+		body = openCodeGoLogoPNG
 		contentType = "image/png"
 	case resourcePrefix + "/" + senseNovaMark:
 		body = senseNovaLogoPNG

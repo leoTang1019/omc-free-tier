@@ -32,7 +32,7 @@ func TestRegistrationContract(t *testing.T) {
 	if meta.Logo != publicAssetBaseURL+pluginLogo {
 		t.Fatalf("logo = %q", meta.Logo)
 	}
-	if len(meta.ConfigFields) != 21 {
+	if len(meta.ConfigFields) != 22 {
 		t.Fatalf("config fields = %+v", meta.ConfigFields)
 	}
 	for _, field := range meta.ConfigFields {
@@ -46,6 +46,7 @@ func TestRegistrationContract(t *testing.T) {
 	var disabledModels *pluginapi.ConfigField
 	var automationField *pluginapi.ConfigField
 	var zenField *pluginapi.ConfigField
+	var openCodeGoField *pluginapi.ConfigField
 	var senseNovaField *pluginapi.ConfigField
 	var modelScopeField *pluginapi.ConfigField
 	var miniMaxCodeField *pluginapi.ConfigField
@@ -68,6 +69,9 @@ func TestRegistrationContract(t *testing.T) {
 		}
 		if meta.ConfigFields[i].Name == "opencode_zen" {
 			zenField = &meta.ConfigFields[i]
+		}
+		if meta.ConfigFields[i].Name == "opencode_go" {
+			openCodeGoField = &meta.ConfigFields[i]
 		}
 		if meta.ConfigFields[i].Name == "sensenova" {
 			senseNovaField = &meta.ConfigFields[i]
@@ -100,6 +104,9 @@ func TestRegistrationContract(t *testing.T) {
 	if zenField == nil || zenField.Type != pluginapi.ConfigFieldTypeObject {
 		t.Fatalf("opencode_zen field = %+v", zenField)
 	}
+	if openCodeGoField == nil || openCodeGoField.Type != pluginapi.ConfigFieldTypeObject {
+		t.Fatalf("opencode_go field = %+v", openCodeGoField)
+	}
 	if senseNovaField == nil || senseNovaField.Type != pluginapi.ConfigFieldTypeObject {
 		t.Fatalf("sensenova field = %+v", senseNovaField)
 	}
@@ -131,25 +138,25 @@ func TestAuthIdentifierPublishesOAuthEntries(t *testing.T) {
 		t.Fatalf("identifier = %v", got)
 	}
 	providers := got["credential_providers"].([]string)
-	if !reflect.DeepEqual(providers, []string{credentialProvider, senseNovaProvider, modelScopeProvider, "opencode-zen-free", miniMaxCodeProvider, aiStudioProvider, "aistudio", "google-aistudio"}) {
+	if !reflect.DeepEqual(providers, []string{credentialProvider, senseNovaProvider, modelScopeProvider, "opencode-zen-free", "opencode-go", miniMaxCodeProvider, aiStudioProvider, "aistudio", "google-aistudio"}) {
 		t.Fatalf("credential_providers = %v", providers)
 	}
 	ids := got["identifiers"].([]string)
-	if !reflect.DeepEqual(ids, []string{siteWorkBuddy, siteWorkBuddyAI, "opencode-zen-free", miniMaxCodeProvider, miniMaxCodeGlobalEntry, aiStudioProvider}) {
+	if !reflect.DeepEqual(ids, []string{siteWorkBuddy, siteWorkBuddyAI, "opencode-zen-free", "opencode-go", miniMaxCodeProvider, miniMaxCodeGlobalEntry, aiStudioProvider}) {
 		t.Fatalf("identifiers = %v", ids)
 	}
 	entries := got["entries"].([]pluginapi.AuthProviderEntry)
-	if len(entries) != 6 {
+	if len(entries) != 7 {
 		t.Fatalf("entries = %v", entries)
 	}
-	if entries[0].Identifier != siteWorkBuddy || entries[0].Name != "WorkBuddy" || entries[1].Name != "WorkBuddy AI" || entries[2].Name != "OpenCode Zen Free" || entries[3].Name != "MiniMax Code" || entries[4].Name != "MiniMax Code Global" || entries[5].Identifier != aiStudioProvider || entries[5].Name != aiStudioDisplayName {
+	if entries[0].Identifier != siteWorkBuddy || entries[0].Name != "WorkBuddy" || entries[1].Name != "WorkBuddy AI" || entries[2].Name != "OpenCode Zen Free" || entries[3].Identifier != "opencode-go" || entries[3].Name != "OpenCode Go" || entries[4].Name != "MiniMax Code" || entries[5].Name != "MiniMax Code Global" || entries[6].Identifier != aiStudioProvider || entries[6].Name != aiStudioDisplayName {
 		t.Fatalf("entries = %+v", entries)
 	}
-	if entries[0].Logo == entries[1].Logo || entries[0].Logo == entries[2].Logo || entries[1].Logo == entries[2].Logo || entries[5].Logo == entries[0].Logo || entries[5].Logo == entries[1].Logo || entries[5].Logo == entries[2].Logo || entries[5].Logo == entries[3].Logo {
+	if entries[0].Logo == entries[1].Logo || entries[0].Logo == entries[2].Logo || entries[0].Logo == entries[3].Logo || entries[2].Logo == entries[3].Logo || entries[6].Logo == entries[0].Logo || entries[6].Logo == entries[2].Logo || entries[6].Logo == entries[3].Logo || entries[6].Logo == entries[4].Logo {
 		t.Fatal("OAuth entries share one logo")
 	}
-	if entries[0].Logo != publicAssetBaseURL+"workbuddy.svg" || entries[1].Logo != publicAssetBaseURL+"codebuddy-color.svg" || entries[2].Logo != publicAssetBaseURL+"zen.png" || entries[3].Logo != publicAssetBaseURL+"minimax.png" || entries[4].Logo != publicAssetBaseURL+"minimax.png" || entries[5].Logo != publicAssetBaseURL+"aistudio.svg" {
-		t.Fatalf("logos = %q %q %q %q", entries[0].Logo, entries[1].Logo, entries[2].Logo, entries[5].Logo)
+	if entries[0].Logo != publicAssetBaseURL+"workbuddy.svg" || entries[1].Logo != publicAssetBaseURL+"codebuddy-color.svg" || entries[2].Logo != publicAssetBaseURL+"zen.png" || entries[3].Logo != publicAssetBaseURL+"opencode-go.png" || entries[4].Logo != publicAssetBaseURL+"minimax.png" || entries[5].Logo != publicAssetBaseURL+"minimax.png" || entries[6].Logo != publicAssetBaseURL+"aistudio.svg" {
+		t.Fatalf("logos = %q %q %q %q %q", entries[0].Logo, entries[1].Logo, entries[2].Logo, entries[3].Logo, entries[6].Logo)
 	}
 	for _, method := range []string{"executor.identifier", "quota.identifier"} {
 		out, err := handleMethod(method, nil)
@@ -299,7 +306,7 @@ func TestParseAuthRejectsForeignFiles(t *testing.T) {
 }
 
 func TestManagementServesPublishedBytes(t *testing.T) {
-	for name, contentType := range map[string]string{"logo.png": "image/png", "workbuddy.svg": "image/svg+xml", "codebuddy-color.svg": "image/svg+xml", "zen.png": "image/png", "sensenova.png": "image/png", "modelscope.svg": "image/svg+xml", "minimax.png": "image/png", "aistudio.svg": "image/svg+xml"} {
+	for name, contentType := range map[string]string{"logo.png": "image/png", "workbuddy.svg": "image/svg+xml", "codebuddy-color.svg": "image/svg+xml", "zen.png": "image/png", "opencode-go.png": "image/png", "sensenova.png": "image/png", "modelscope.svg": "image/svg+xml", "minimax.png": "image/png", "aistudio.svg": "image/svg+xml"} {
 		want, err := os.ReadFile("../assets/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -493,7 +500,7 @@ func TestManagementRejectsWritesAndUnknownPaths(t *testing.T) {
 func TestEmbeddedAssetsMatchPublishedOnes(t *testing.T) {
 	// The declaration is authored where the plugin embeds it; the three marks are
 	// published from assets/ and embedded from go/assets/.
-	for _, name := range []string{"logo.png", "workbuddy.svg", "codebuddy-color.svg", "zen.png", "sensenova.png", "modelscope.svg", "minimax.png", "aistudio.svg", "automation-ui.html", "automation-ui.js"} {
+	for _, name := range []string{"logo.png", "workbuddy.svg", "codebuddy-color.svg", "zen.png", "opencode-go.png", "sensenova.png", "modelscope.svg", "minimax.png", "aistudio.svg", "automation-ui.html", "automation-ui.js"} {
 		published, err := os.ReadFile("../assets/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -518,6 +525,7 @@ func TestConfigurationValidation(t *testing.T) {
 		"risk_control:\n  enabled: true\n  max_global_concurrency: 4\n  max_rpm: 20\n  max_tpm: 120000\n  jitter_milliseconds: 1000",
 		"provider_model_prefix: false",
 		"opencode_zen:\n  max_concurrency: 4\n  opencode_version: 2.2.6",
+		"opencode_go:\n  max_concurrency: 4\n  session_id: cpa-test\n  plan: go-plus",
 		"sensenova:\n  max_concurrency: 2\n  base_url: https://token.sensenova.cn/v1",
 		"modelscope:\n  max_concurrency: 2\n  base_url: https://api-inference.modelscope.cn/v1\n  exclude_models: [Qwen/Qwen3.5-27B]",
 		"minimax_code:\n  max_concurrency: 2\n  region: global\n  exclude_models: [MiniMax-M2.7]",
@@ -540,6 +548,9 @@ func TestConfigurationValidation(t *testing.T) {
 		"cli_version: 2.165.0 ; rm -rf /",
 		"provider_model_prefix: maybe",
 		"opencode_zen:\n  max_concurrency: 0",
+		"opencode_go:\n  max_concurrency: 0",
+		"opencode_go:\n  plan: enterprise",
+		"opencode_go:\n  base_url: ftp://example.test",
 		"sensenova:\n  max_concurrency: 0",
 		"sensenova:\n  base_url: ftp://token.sensenova.cn/v1",
 		"modelscope:\n  max_concurrency: 0",

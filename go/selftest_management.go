@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/leoTang1019/omc-free-tier/automation"
+	"github.com/leoTang1019/omc-free-tier/internal/opencodego"
 	"github.com/leoTang1019/omc-free-tier/internal/opencodezen"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
@@ -107,6 +108,11 @@ func runSelfTestExecutor(req pluginapi.ExecutorRequest, callbackID string) (plug
 			return pluginapi.ExecutorResponse{}, err
 		}
 		return opencodezen.Execute(req, sender)
+	case opencodego.Provider():
+		if err := openCodeGoDisabledModelError(req.Model); err != nil {
+			return pluginapi.ExecutorResponse{}, err
+		}
+		return opencodego.Execute(req, sender)
 	case senseNovaProvider:
 		return executeSenseNova(req, sender)
 	case modelScopeProvider:
@@ -126,9 +132,12 @@ func runSelfTestExecutor(req pluginapi.ExecutorRequest, callbackID string) (plug
 func normalizeSelfTestProvider(raw string) string {
 	id := strings.ToLower(strings.TrimSpace(raw))
 	switch id {
-	case siteWorkBuddy, siteWorkBuddyAI, senseNovaProvider, modelScopeProvider, opencodezen.Provider(), miniMaxCodeProvider, miniMaxCodeGlobalEntry, aiStudioProvider:
+	case siteWorkBuddy, siteWorkBuddyAI, senseNovaProvider, modelScopeProvider, opencodezen.Provider(), opencodego.Provider(), "opencode-go-oauth", "opencode_go", miniMaxCodeProvider, miniMaxCodeGlobalEntry, aiStudioProvider:
 		if id == miniMaxCodeGlobalEntry {
 			return miniMaxCodeProvider
+		}
+		if id == "opencode-go-oauth" || id == "opencode_go" {
+			return opencodego.Provider()
 		}
 		return id
 	}
@@ -151,6 +160,8 @@ func selfTestProviderMatches(provider string, cred automation.Credential) bool {
 		return keys["modelscope"]
 	case opencodezen.Provider():
 		return keys["opencode-zen-free"]
+	case opencodego.Provider():
+		return keys["opencode-go"] || keys["opencode-go-oauth"] || keys["opencode_go"]
 	case miniMaxCodeProvider:
 		return keys["minimax-code"] || keys["minimax-code-global"]
 	case aiStudioProvider:
@@ -376,7 +387,7 @@ func handleConsoleSelfTest(req pluginapi.ManagementRequest, callbackID string) (
 	switch {
 	case provider == "":
 		return managementJSON(http.StatusBadRequest, map[string]any{
-			"error": "provider must be one of workbuddy, workbuddy-ai, sensenova, modelscope, opencode-zen-free, minimax-code, aistudio2api",
+			"error": "provider must be one of workbuddy, workbuddy-ai, sensenova, modelscope, opencode-zen-free, opencode-go, minimax-code, aistudio2api",
 		}), nil
 	case model == "":
 		return managementJSON(http.StatusBadRequest, map[string]any{"error": "model is required"}), nil

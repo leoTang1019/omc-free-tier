@@ -8,12 +8,13 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/leoTang1019/omc-free-tier/internal/opencodego"
 	"github.com/leoTang1019/omc-free-tier/internal/opencodezen"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-var pluginVersion = "0.17.0"
+var pluginVersion = "0.18.0"
 
 type rpcAuthStart struct {
 	pluginapi.AuthLoginStartRequest
@@ -48,6 +49,10 @@ type rpcExecution struct {
 	CallbackID string `json:"host_callback_id"`
 	StreamID   string `json:"stream_id"`
 }
+type rpcExecutorHTTPRequest struct {
+	pluginapi.ExecutorHTTPRequest
+	CallbackID string `json:"host_callback_id"`
+}
 
 func unmarshal(raw []byte, out any) error {
 	if len(raw) == 0 {
@@ -66,6 +71,7 @@ func authEntries() []pluginapi.AuthProviderEntry {
 		{Identifier: siteWorkBuddy, Name: "WorkBuddy", Logo: resourceAssetURL(workbuddyMark)},
 		{Identifier: siteWorkBuddyAI, Name: "WorkBuddy AI", Logo: resourceAssetURL(aiLogo)},
 		{Identifier: opencodezen.Provider(), Name: "OpenCode Zen Free", Logo: resourceAssetURL(zenMark)},
+		{Identifier: opencodego.Provider(), Name: "OpenCode Go", Logo: resourceAssetURL(openCodeGoMark)},
 		{Identifier: miniMaxCodeProvider, Name: miniMaxCodeDisplayName, Logo: resourceAssetURL(minimaxMark)},
 		{Identifier: miniMaxCodeGlobalEntry, Name: miniMaxCodeGlobalDisplayName, Logo: resourceAssetURL(minimaxMark)},
 		{Identifier: aiStudioProvider, Name: aiStudioDisplayName, Logo: resourceAssetURL(aiStudioMark)},
@@ -77,6 +83,18 @@ func openCodeZenConfigFieldDefault() map[string]any {
 		"max_concurrency":  2,
 		"opencode_version": "2.2.5",
 		"exclude_models":   []string{},
+	}
+}
+
+func openCodeGoConfigFieldDefault() map[string]any {
+	return map[string]any{
+		"max_concurrency": 2,
+		"session_id":      "cpa-main",
+		"user_agent":      "opencode/1.2.0",
+		"base_url":        "https://opencode.ai/inference/go",
+		"console_url":     "https://opencode.ai/console",
+		"plan":            "auto",
+		"exclude_models":  []string{},
 	}
 }
 
@@ -128,10 +146,11 @@ func registration() any {
 				{Name: "tool_markup_repair", Type: pluginapi.ConfigFieldTypeBoolean, Default: false, Description: "Opt-in: rewrite leaked DeepSeek DSML tool-call markup in plain content into structured tool_calls when the response has no structured tool calls (buffered non-streaming also requires finish_reason=stop). Off by default."},
 				{Name: "model_quota_skip_percent", Type: pluginapi.ConfigFieldTypeInteger, Default: 0, Description: "Park a WorkBuddy (credential, model) locally once its usage.quota 24h window percent reaches this threshold, until reset_at (0 disables; 1-100 enables). Returns model-scoped 429 transient_rate_limit so CPA can pick another credential without account quota penalties."},
 				{Name: "provider_model_prefix", Type: pluginapi.ConfigFieldTypeBoolean, Default: true, Description: "Prepend the provider instance to every advertised model id and display name (for example workbuddy-ai/glm-5.3 and WorkBuddy AI · GLM-5.3) so the same model stays distinguishable and selectable across providers in Codex. Set false to keep unprefixed ids and names."},
-				{Name: "disabled_providers", Type: pluginapi.ConfigFieldTypeArray, Default: []string{}, Description: "Provider instances disabled at routing time: workbuddy, workbuddy-ai, sensenova, modelscope, opencode-zen-free, minimax-code, aistudio2api. Disabled providers publish no models and reject execution while their credentials and settings are kept."},
+				{Name: "disabled_providers", Type: pluginapi.ConfigFieldTypeArray, Default: []string{}, Description: "Provider instances disabled at routing time: workbuddy, workbuddy-ai, sensenova, modelscope, opencode-zen-free, opencode-go, minimax-code, aistudio2api. Disabled providers publish no models and reject execution while their credentials and settings are kept."},
 				{Name: "disabled_models", Type: pluginapi.ConfigFieldTypeArray, Default: []string{}, Description: "Provider-scoped model ids disabled at routing time, written as provider:model (for example sensenova:glm-5.3 or modelscope:qwen/qwen3.5-27b). Merged with each provider's exclude_models list."},
 				{Name: "automation", Type: pluginapi.ConfigFieldTypeObject, Default: automationConfigFieldDefault(), Description: "WorkBuddy server-side free-service automation. When enabled, each credential runs scheduled check-in, task-center acceptance/claiming, and growth-center jobs without a desktop client. Schedules use automation.timezone (default Asia/Shanghai); state is stored under the CPA auth directory unless automation.state_dir is set."},
 				{Name: "opencode_zen", Type: pluginapi.ConfigFieldTypeObject, Default: openCodeZenConfigFieldDefault(), Description: "OpenCode Zen free tier settings: max_concurrency (default 2), opencode_version (default 2.2.5), exclude_models."},
+				{Name: "opencode_go", Type: pluginapi.ConfigFieldTypeObject, Default: openCodeGoConfigFieldDefault(), Description: "OpenCode Go subscription settings: max_concurrency (default 2), session_id, user_agent, base_url, console_url, plan (auto/go/go-plus/go-teams), exclude_models. Supports device-code OAuth and live allowance quota."},
 				{Name: "sensenova", Type: pluginapi.ConfigFieldTypeObject, Default: senseNovaConfigFieldDefault(), Description: "SenseNova public-beta free API settings: max_concurrency (default 1), base_url (default https://token.sensenova.cn/v1), exclude_models. Accounts are API-key auth files with type sensenova."},
 				{Name: "modelscope", Type: pluginapi.ConfigFieldTypeObject, Default: modelScopeConfigFieldDefault(), Description: "ModelScope API-Inference settings: max_concurrency (default 1), base_url (default https://api-inference.modelscope.cn/v1), exclude_models. Accounts are API-key auth files with type modelscope."},
 				{Name: "minimax_code", Type: pluginapi.ConfigFieldTypeObject, Default: miniMaxCodeConfigFieldDefault(), Description: "MiniMax Code OAuth settings: max_concurrency (default 2), region for legacy logins (cn or global), optional base_url override, exclude_models. Use the MiniMax Code / MiniMax Code Global OAuth cards for device-code sign-in."},
@@ -153,8 +172,8 @@ func registration() any {
 
 // dispatchProviderKind maps an auth provider key and/or persisted credential to
 // the package that owns it. WorkBuddy AI and MiniMax Code Global share their
-// family's credential and execution path; SenseNova and OpenCode Zen remain
-// separate provider keys.
+// family's credential and execution path; SenseNova, OpenCode Zen and OpenCode
+// Go remain separate provider keys.
 func dispatchProviderKind(provider string, storage []byte) string {
 	p := strings.ToLower(strings.TrimSpace(provider))
 	switch p {
@@ -162,6 +181,8 @@ func dispatchProviderKind(provider string, storage []byte) string {
 		return credentialProvider
 	case opencodezen.Provider():
 		return opencodezen.Provider()
+	case opencodego.Provider(), "opencode-go-oauth", "opencode_go":
+		return opencodego.Provider()
 	case senseNovaProvider:
 		return senseNovaProvider
 	case modelScopeProvider:
@@ -182,11 +203,18 @@ func dispatchProviderKind(provider string, storage []byte) string {
 			AccessToken  string `json:"access_token"`
 			RefreshToken string `json:"refresh_token"`
 			Region       string `json:"region"`
+			OrgID        string `json:"org_id"`
+			ConsoleURL   string `json:"console_url"`
+			Metadata     struct {
+				Server string `json:"server"`
+			} `json:"metadata"`
 		}
 		if json.Unmarshal(storage, &probe) == nil {
 			switch strings.ToLower(strings.TrimSpace(probe.Type)) {
 			case opencodezen.Provider():
 				return opencodezen.Provider()
+			case opencodego.Provider(), "opencode-go-oauth", "opencode_go":
+				return opencodego.Provider()
 			case senseNovaProvider:
 				return senseNovaProvider
 			case modelScopeProvider:
@@ -203,12 +231,21 @@ func dispatchProviderKind(provider string, storage []byte) string {
 					return opencodezen.Provider()
 				}
 			case pluginStoreID:
+				if probe.OrgID != "" || strings.Contains(strings.ToLower(probe.ConsoleURL), "opencode.ai/console") || strings.Contains(strings.ToLower(probe.Metadata.Server), "opencode.ai") {
+					return opencodego.Provider()
+				}
 				if probe.APIKey != "" || probe.AccessToken != "" {
 					return senseNovaProvider
 				}
 			}
 			if probe.Site == "" && probe.Access == "public" {
 				return opencodezen.Provider()
+			}
+			if probe.Site == "" && (probe.OrgID != "" || strings.Contains(strings.ToLower(probe.ConsoleURL), "opencode.ai/console")) && (probe.Access != "" || probe.AccessToken != "" || probe.APIKey != "") {
+				return opencodego.Provider()
+			}
+			if probe.Site == "" && strings.Contains(strings.ToLower(probe.Metadata.Server), "opencode.ai") && (probe.Access != "" || probe.AccessToken != "" || probe.APIKey != "") {
+				return opencodego.Provider()
 			}
 			if probe.Site == "" && (strings.HasPrefix(strings.ToLower(strings.TrimSpace(probe.OAuth)), miniMaxCodeProvider) || probe.Region != "" && (probe.Refresh != "" || probe.RefreshToken != "")) {
 				return miniMaxCodeProvider
@@ -232,6 +269,8 @@ func dispatchParseKind(provider string, raw []byte) string {
 		switch strings.ToLower(strings.TrimSpace(probe.Type)) {
 		case opencodezen.Provider():
 			return opencodezen.Provider()
+		case opencodego.Provider(), "opencode-go-oauth", "opencode_go":
+			return opencodego.Provider()
 		case senseNovaProvider:
 			return senseNovaProvider
 		case modelScopeProvider:
@@ -248,8 +287,13 @@ func dispatchParseKind(provider string, raw []byte) string {
 				AccessToken string `json:"access_token"`
 				Site        string `json:"site"`
 				Access      string `json:"access"`
+				OrgID       string `json:"org_id"`
+				ConsoleURL  string `json:"console_url"`
 			}
 			if json.Unmarshal(raw, &creds) == nil {
+				if creds.OrgID != "" || strings.Contains(strings.ToLower(creds.ConsoleURL), "opencode.ai/console") {
+					return opencodego.Provider()
+				}
 				if creds.APIKey != "" || creds.AccessToken != "" {
 					return senseNovaProvider
 				}
@@ -287,16 +331,14 @@ func handleMethod(method string, raw []byte) (any, error) {
 		// entries is schema 10; identifiers alone keep older hosts working.
 		return map[string]any{
 			"identifier":           siteWorkBuddy,
-			"identifiers":          []string{siteWorkBuddy, siteWorkBuddyAI, opencodezen.Provider(), miniMaxCodeProvider, miniMaxCodeGlobalEntry, aiStudioProvider},
-			"credential_providers": []string{credentialProvider, senseNovaProvider, modelScopeProvider, opencodezen.Provider(), miniMaxCodeProvider, aiStudioProvider, "aistudio", "google-aistudio"},
+			"identifiers":          []string{siteWorkBuddy, siteWorkBuddyAI, opencodezen.Provider(), opencodego.Provider(), miniMaxCodeProvider, miniMaxCodeGlobalEntry, aiStudioProvider},
+			"credential_providers": []string{credentialProvider, senseNovaProvider, modelScopeProvider, opencodezen.Provider(), opencodego.Provider(), miniMaxCodeProvider, aiStudioProvider, "aistudio", "google-aistudio"},
 			"entries":              authEntries(),
 		}, nil
 	case "executor.identifier", "quota.identifier":
-		// The plugin owns five credential providers: WorkBuddy, OpenCode Zen,
-		// SenseNova, MiniMax Code and Google AI Studio. The primary executor/quota
-		// identifier names SenseNova, which has no OAuth login card; the host also
-		// creates adapters for every OAuth identifier published above, so all
-		// providers share this plugin handler.
+		// The primary executor/quota identifier names SenseNova, which has no
+		// OAuth login card; the host also creates adapters for every OAuth
+		// identifier published above, so all providers share this handler.
 		return map[string]string{"identifier": senseNovaProvider}, nil
 	case "auth.parse":
 		var r pluginapi.AuthParseRequest
@@ -307,6 +349,8 @@ func handleMethod(method string, raw []byte) (any, error) {
 		switch dispatchParseKind(r.Provider, r.RawJSON) {
 		case opencodezen.Provider():
 			return opencodezen.ParseAuth(r), nil
+		case opencodego.Provider():
+			return opencodego.ParseAuth(r), nil
 		case senseNovaProvider:
 			return parseSenseNovaAuth(r), nil
 		case modelScopeProvider:
@@ -337,6 +381,13 @@ func handleMethod(method string, raw []byte) (any, error) {
 		setAuthDir(r.Host.AuthDir)
 		if dispatchProviderKind(r.Provider, nil) == opencodezen.Provider() {
 			v, err := opencodezen.StartLogin(r.AuthLoginStartRequest)
+			if err != nil {
+				return nil, pluginabi.NewError("auth_error", err.Error(), http.StatusBadRequest)
+			}
+			return v, nil
+		}
+		if dispatchProviderKind(r.Provider, nil) == opencodego.Provider() {
+			v, err := opencodego.StartLogin(r.AuthLoginStartRequest, openCodeGoOAuthSender{hostProxy: r.Host.ProxyURL})
 			if err != nil {
 				return nil, pluginabi.NewError("auth_error", err.Error(), http.StatusBadRequest)
 			}
@@ -380,6 +431,13 @@ func handleMethod(method string, raw []byte) (any, error) {
 			}
 			return v, nil
 		}
+		if dispatchProviderKind(r.Provider, nil) == opencodego.Provider() || strings.HasPrefix(strings.TrimSpace(r.State), opencodego.Provider()+".") {
+			v, err := opencodego.PollLogin(r.AuthLoginPollRequest, openCodeGoOAuthSender{hostProxy: r.Host.ProxyURL})
+			if err != nil {
+				return nil, pluginabi.NewError("auth_error", err.Error(), http.StatusBadRequest)
+			}
+			return v, nil
+		}
 		if dispatchProviderKind(r.Provider, nil) == miniMaxCodeProvider || strings.HasPrefix(strings.TrimSpace(r.State), miniMaxCodeStatePrefix) {
 			v, err := miniMaxCodePollLogin(r.AuthLoginPollRequest, cpaSender{callbackID: r.CallbackID})
 			if err != nil {
@@ -408,6 +466,20 @@ func handleMethod(method string, raw []byte) (any, error) {
 		switch dispatchProviderKind(r.AuthProvider, r.StorageJSON) {
 		case opencodezen.Provider():
 			v, err := opencodezen.RefreshAuth(r.AuthRefreshRequest)
+			if err != nil {
+				var detail *pluginabi.Error
+				if errors.As(err, &detail) {
+					return nil, detail
+				}
+				return nil, pluginabi.NewError("refresh_error", err.Error(), http.StatusServiceUnavailable)
+			}
+			return v, nil
+		case opencodego.Provider():
+			v, err := opencodego.RefreshAuth(r.AuthRefreshRequest, openCodeGoOAuthSender{
+				hostProxy: r.Host.ProxyURL,
+				storage:   r.StorageJSON,
+				metadata:  r.Metadata,
+			})
 			if err != nil {
 				var detail *pluginabi.Error
 				if errors.As(err, &detail) {
@@ -485,6 +557,7 @@ func handleMethod(method string, raw []byte) (any, error) {
 				{"path": "/" + workbuddyMark, "menu": "", "description": "WorkBuddy mark for the China build's sign-in entry."},
 				{"path": "/" + aiLogo, "menu": "", "description": "CodeBuddy mark for the WorkBuddy AI sign-in entry."},
 				{"path": "/" + zenMark, "menu": "", "description": "OpenCode Zen mark for the keyless sign-in entry."},
+				{"path": "/" + openCodeGoMark, "menu": "", "description": "OpenCode Go mark for its OAuth sign-in entry."},
 				{"path": "/" + senseNovaMark, "menu": "", "description": "SenseNova provider mark."},
 				{"path": "/" + modelScopeMark, "menu": "", "description": "ModelScope provider mark."},
 				{"path": "/" + minimaxMark, "menu": "", "description": "MiniMax Code mark for the OAuth sign-in entries."},
@@ -539,6 +612,8 @@ func handleMethod(method string, raw []byte) (any, error) {
 		switch dispatchProviderKind(r.AuthProvider, r.StorageJSON) {
 		case opencodezen.Provider():
 			v, err = openCodeZenModelsForAuth(r.AuthModelRequest, sender)
+		case opencodego.Provider():
+			v, err = openCodeGoModelsForAuth(r.AuthModelRequest, sender)
 		case senseNovaProvider:
 			v, err = senseNovaModelsForAuth(r.AuthModelRequest, sender)
 		case modelScopeProvider:
@@ -569,6 +644,8 @@ func handleMethod(method string, raw []byte) (any, error) {
 		switch dispatchProviderKind(r.Provider, r.StorageJSON) {
 		case opencodezen.Provider():
 			return opencodezen.FetchQuota(r.QuotaFetchRequest)
+		case opencodego.Provider():
+			return opencodego.FetchQuota(r.QuotaFetchRequest, cpaSender{callbackID: r.CallbackID})
 		case senseNovaProvider:
 			return senseNovaQuotaFetch(r.QuotaFetchRequest)
 		case modelScopeProvider:
@@ -588,6 +665,8 @@ func handleMethod(method string, raw []byte) (any, error) {
 		switch dispatchProviderKind(r.Provider, r.StorageJSON) {
 		case opencodezen.Provider():
 			return opencodezen.ResetQuota()
+		case opencodego.Provider():
+			return opencodego.ResetQuota()
 		case senseNovaProvider:
 			return pluginapi.QuotaResetResponse{}, pluginabi.NewError("not_supported", "SenseNova has no quota reset endpoint; manage points in the SenseNova console", http.StatusNotImplemented)
 		case modelScopeProvider:
@@ -611,6 +690,11 @@ func handleMethod(method string, raw []byte) (any, error) {
 				return nil, err
 			}
 			return opencodezen.Execute(r.ExecutorRequest, sender)
+		case opencodego.Provider():
+			if err := openCodeGoDisabledModelError(r.Model); err != nil {
+				return nil, err
+			}
+			return opencodego.Execute(r.ExecutorRequest, sender)
 		case senseNovaProvider:
 			return executeSenseNova(r.ExecutorRequest, sender)
 		case modelScopeProvider:
@@ -634,6 +718,11 @@ func handleMethod(method string, raw []byte) (any, error) {
 				return nil, err
 			}
 			return opencodezen.ExecuteStream(r.ExecutorRequest, r.CallbackID, r.StreamID, sender)
+		case opencodego.Provider():
+			if err := openCodeGoDisabledModelError(r.Model); err != nil {
+				return nil, err
+			}
+			return opencodego.ExecuteStream(r.ExecutorRequest, r.CallbackID, r.StreamID, sender)
 		case senseNovaProvider:
 			return executeSenseNovaStream(r.ExecutorRequest, r.CallbackID, r.StreamID, sender)
 		case modelScopeProvider:
@@ -653,6 +742,8 @@ func handleMethod(method string, raw []byte) (any, error) {
 		switch dispatchProviderKind(r.AuthProvider, r.StorageJSON) {
 		case opencodezen.Provider():
 			return opencodezen.CountTokens()
+		case opencodego.Provider():
+			return opencodego.CountTokens()
 		case senseNovaProvider:
 			return countSenseNovaTokens()
 		case modelScopeProvider:
@@ -665,6 +756,16 @@ func handleMethod(method string, raw []byte) (any, error) {
 			return countTokens()
 		}
 	case "executor.http_request":
+		var r rpcExecutorHTTPRequest
+		if err := unmarshal(raw, &r); err != nil {
+			return nil, err
+		}
+		if dispatchProviderKind(r.AuthProvider, r.StorageJSON) == opencodego.Provider() {
+			if providerDisabled(opencodego.Provider()) {
+				return nil, pluginabi.NewError("not_supported", "OpenCode Go is disabled in plugin configuration", http.StatusNotImplemented)
+			}
+			return opencodego.HTTPRequest(r.ExecutorHTTPRequest, cpaSender{callbackID: r.CallbackID})
+		}
 		return nil, pluginabi.NewError("not_supported", "unsupported executor HTTP request", http.StatusNotImplemented)
 	default:
 		return nil, pluginabi.NewError("unknown_method", "unknown plugin method", http.StatusNotImplemented)
@@ -676,6 +777,7 @@ func combinedStaticModels() pluginapi.ModelResponse {
 		Registrations: []pluginapi.ProviderModels{
 			{Provider: credentialProvider, Models: staticModels().Models},
 			{Provider: opencodezen.Provider(), Models: openCodeZenStaticModels().Models},
+			{Provider: opencodego.Provider(), Models: openCodeGoStaticModels().Models},
 			{Provider: senseNovaProvider, Models: senseNovaStaticModels().Models},
 			{Provider: modelScopeProvider, Models: modelScopeStaticModels().Models},
 			{Provider: miniMaxCodeProvider, Models: miniMaxCodeStaticModels().Models},
@@ -718,6 +820,44 @@ func openCodeZenDisabledModelError(model string) error {
 	modelID := trimModelPrefix(strings.TrimSpace(model))
 	if providerDisabled(opencodezen.Provider()) || modelDisabled(opencodezen.Provider(), modelID) {
 		return pluginabi.NewError("unknown_model", fmt.Sprintf("OpenCode Zen model %q is disabled in plugin configuration", modelID), http.StatusBadRequest)
+	}
+	return nil
+}
+
+func filterOpenCodeGoModelResponse(v pluginapi.ModelResponse) pluginapi.ModelResponse {
+	kept := make([]pluginapi.ModelInfo, 0, len(v.Models))
+	for _, model := range v.Models {
+		if modelDisabled(opencodego.Provider(), trimModelPrefix(model.ID)) {
+			continue
+		}
+		kept = append(kept, model)
+	}
+	v.Models = kept
+	return v
+}
+
+func openCodeGoModelsForAuth(req pluginapi.AuthModelRequest, sender httpSender) (pluginapi.ModelResponse, error) {
+	if providerDisabled(opencodego.Provider()) {
+		return pluginapi.ModelResponse{Provider: opencodego.Provider(), Models: []pluginapi.ModelInfo{}}, nil
+	}
+	v, err := opencodego.ModelsForAuth(req, sender)
+	if err != nil {
+		return v, err
+	}
+	return qualifyModelResponse(opencodego.Provider(), filterOpenCodeGoModelResponse(v)), nil
+}
+
+func openCodeGoStaticModels() pluginapi.ModelResponse {
+	if providerDisabled(opencodego.Provider()) {
+		return pluginapi.ModelResponse{Provider: opencodego.Provider(), Models: []pluginapi.ModelInfo{}}
+	}
+	return qualifyModelResponse(opencodego.Provider(), filterOpenCodeGoModelResponse(opencodego.StaticModels()))
+}
+
+func openCodeGoDisabledModelError(model string) error {
+	modelID := trimModelPrefix(strings.TrimSpace(model))
+	if providerDisabled(opencodego.Provider()) || modelDisabled(opencodego.Provider(), modelID) {
+		return pluginabi.NewError("unknown_model", fmt.Sprintf("OpenCode Go model %q is disabled in plugin configuration", modelID), http.StatusBadRequest)
 	}
 	return nil
 }

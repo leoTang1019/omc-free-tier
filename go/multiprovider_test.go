@@ -46,7 +46,7 @@ func TestDispatchRoutesEveryProvider(t *testing.T) {
 		t.Fatalf("primary OAuth identifier = %v", auth["identifier"])
 	}
 	providers := auth["credential_providers"].([]string)
-	if len(providers) != 8 || providers[0] != credentialProvider || providers[1] != senseNovaProvider || providers[2] != modelScopeProvider || providers[3] != "opencode-zen-free" || providers[4] != miniMaxCodeProvider || providers[5] != aiStudioProvider || providers[6] != "aistudio" || providers[7] != "google-aistudio" {
+	if len(providers) != 9 || providers[0] != credentialProvider || providers[1] != senseNovaProvider || providers[2] != modelScopeProvider || providers[3] != "opencode-zen-free" || providers[4] != "opencode-go" || providers[5] != miniMaxCodeProvider || providers[6] != aiStudioProvider || providers[7] != "aistudio" || providers[8] != "google-aistudio" {
 		t.Fatalf("credential_providers = %v", providers)
 	}
 
@@ -84,6 +84,24 @@ func TestDispatchRoutesEveryProvider(t *testing.T) {
 		t.Fatalf("Zen parse = %+v", zenParsed)
 	}
 
+	goParseOut, err := handleMethod("auth.parse", mustJSON(t, pluginapi.AuthParseRequest{
+		Provider: "opencode-go",
+		FileName: "opencode-go-work.json",
+		RawJSON:  []byte(`{"type":"opencode-go","api_key":"oc_sk_test","note":"go subscription"}`),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	goParsed := goParseOut.(pluginapi.AuthParseResponse)
+	if !goParsed.Handled || goParsed.Auth.Provider != "opencode-go" || goParsed.Auth.Metadata["note"] != "go subscription" {
+		t.Fatalf("OpenCode Go parse = %+v", goParsed)
+	}
+	if dispatchProviderKind("opencode-go-oauth", nil) != "opencode-go" ||
+		dispatchProviderKind("", []byte(`{"metadata":{"server":"https://opencode.ai/console"},"access":"st_native"}`)) != "opencode-go" ||
+		dispatchProviderKind("", []byte(`{"type":"omc-free-tier","api_key":"oc_sk_test","org_id":"org_test"}`)) != "opencode-go" {
+		t.Fatal("OpenCode Go provider aliases did not dispatch to opencode-go")
+	}
+
 	staticOut, err := handleMethod("model.static", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +114,7 @@ func TestDispatchRoutesEveryProvider(t *testing.T) {
 			t.Fatalf("provider %q has no fallback models", reg.Provider)
 		}
 	}
-	if len(gotProviders) != 6 || gotProviders[0] != credentialProvider || gotProviders[1] != "opencode-zen-free" || gotProviders[2] != senseNovaProvider || gotProviders[3] != modelScopeProvider || gotProviders[4] != miniMaxCodeProvider || gotProviders[5] != aiStudioProvider {
+	if len(gotProviders) != 7 || gotProviders[0] != credentialProvider || gotProviders[1] != "opencode-zen-free" || gotProviders[2] != "opencode-go" || gotProviders[3] != senseNovaProvider || gotProviders[4] != modelScopeProvider || gotProviders[5] != miniMaxCodeProvider || gotProviders[6] != aiStudioProvider {
 		t.Fatalf("static registrations = %v", gotProviders)
 	}
 
@@ -105,7 +123,7 @@ func TestDispatchRoutesEveryProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	describe := describeOut.(pluginapi.QuotaDescribeResponse)
-	if len(describe.SupportedProviders) != 6 || describe.DisplayName != "OMC Free Tier" {
+	if len(describe.SupportedProviders) != 7 || describe.DisplayName != "OMC Free Tier" {
 		t.Fatalf("quota describe = %+v", describe)
 	}
 

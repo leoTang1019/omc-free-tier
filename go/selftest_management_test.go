@@ -509,6 +509,12 @@ func TestSelfTestProviderAliases(t *testing.T) {
 	if got := normalizeSelfTestProvider(" nope "); got != "" {
 		t.Fatalf("unknown = %q", got)
 	}
+	if got := normalizeSelfTestProvider("opencode-go-oauth"); got != "opencode-go" {
+		t.Fatalf("OpenCode Go alias = %q", got)
+	}
+	if !selfTestProviderMatches("opencode-go", automation.Credential{Type: "opencode-go-oauth"}) {
+		t.Fatal("OpenCode Go OAuth alias should match opencode-go family")
+	}
 	if !selfTestProviderMatches(miniMaxCodeProvider, automation.Credential{Provider: "minimax-code-global"}) {
 		t.Fatal("global alias should match minimax family")
 	}

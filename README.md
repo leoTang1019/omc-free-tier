@@ -16,7 +16,7 @@
 <p align="center">
   Multi-provider free-tier AI plugin for Oh-My-CPA, compatible with
   <a href="https://github.com/router-for-me/CLIProxyAPI">CLIProxyAPI</a>:
-  WorkBuddy, WorkBuddy AI, MiniMax Code, SenseNova, ModelScope, OpenCode Zen Free and Google AI Studio
+  WorkBuddy, WorkBuddy AI, MiniMax Code, SenseNova, ModelScope, OpenCode Zen Free, OpenCode Go and Google AI Studio
 </p>
 
 <p align="center">
@@ -30,10 +30,11 @@
   <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-OMC Free Tier is a single native CLIProxyAPI plugin that brings several free AI
-services into one provider bundle. It combines WorkBuddy, WorkBuddy AI,
-MiniMax Code and Google AI Studio OAuth, the SenseNova public-beta free API and
-OpenCode Zen's keyless free models, with
+OMC Free Tier is a single native CLIProxyAPI plugin that brings several free and
+subscription AI services into one provider bundle. It combines WorkBuddy,
+WorkBuddy AI, MiniMax Code and Google AI Studio OAuth, the SenseNova public-beta
+free API, OpenCode Zen's keyless free models and the OpenCode Go subscription,
+with
 model discovery, OpenAI-compatible chat execution, normalized quota metadata and
 optional WorkBuddy server-side automation. No separate process or desktop client
 is required.
@@ -53,6 +54,7 @@ service keeps its own CPA credential provider key.
 | SenseNova (public beta) | `sensenova` | API-key auth file (`"type": "sensenova"`) | `https://token.sensenova.cn/v1` |
 | ModelScope API-Inference | `modelscope` | API-key auth file (`"type": "modelscope"`) | `https://api-inference.modelscope.cn/v1` |
 | OpenCode Zen Free | `opencode-zen-free` | Keyless card `opencode-zen-free` (first poll completes) | `https://opencode.ai/inference/openai/v1` |
+| OpenCode Go | `opencode-go` | OAuth card `opencode-go` (device code) or credential JSON | `https://opencode.ai/inference/go` |
 | Google AI Studio | `aistudio2api` | OAuth card `aistudio2api` (local browser) or AI Studio credential JSON | `https://aistudio.google.com` |
 
 All providers flow through the same plugin backend while keeping separate
@@ -60,8 +62,8 @@ credentials, model lists, concurrency controls and quota boundaries.
 
 By default the plugin qualifies every advertised model with its provider
 instance. Model IDs become `workbuddy/<id>`, `workbuddy-ai/<id>`,
-`minimax-code/<id>`, `sensenova/<id>`, `modelscope/<id>`, `opencode-zen-free/<id>`
-or `aistudio2api/<id>`, and display names start with the provider label, for
+`minimax-code/<id>`, `sensenova/<id>`, `modelscope/<id>`, `opencode-zen-free/<id>`,
+`opencode-go/<id>` or `aistudio2api/<id>`, and display names start with the provider label, for
 example `SenseNova · GLM-5.3`, `ModelScope · GLM-5.2`, `WorkBuddy AI · GLM-5.3` or
 `Google AI Studio · Gemini 4 Argon`.
 Codex and other model pickers can therefore tell apart the same upstream model
@@ -235,6 +237,36 @@ arguments are complete, and maps a shared daily `FreeUsageLimitError` to the nex
 Chat requests use a Bun-shaped TLS fingerprint, prefer IPv6, and stay direct
 unless the credential has an explicit `proxy_url`.
 
+## OpenCode Go
+
+OpenCode Go adds paid Go / Go Plus / Go Teams subscriptions through the
+`opencode-go` provider key. The `opencode-go` OAuth card uses OpenCode's device
+flow (`/console/auth/device/code` and `/auth/device/token`); credentials can also
+be imported as `"type": "opencode-go"` (`opencode-go-oauth` and native OpenCode
+CLI credential JSON are accepted aliases). Access and refresh tokens are kept in
+`StorageJSON`, refreshed with a single-flight exchange per credential, and
+never copied into metadata.
+
+Model discovery reads `/inference/go/v1/models`, excludes decision/embedding
+entries, and retains each chat model's native protocol. Execution routes each
+model to OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, or
+Gemini `generateContent` / `streamGenerateContent` according to the live API
+map. The plugin still declares OpenAI input/output to CPA, so Claude, Responses
+and Gemini clients are translated by the host, while the provider translates to
+the selected upstream wire protocol and back to OpenAI for the host.
+
+Quota fetches `/inference/go/v1/usage` and reports the shared 5-hour, weekly and
+monthly remaining fractions with reset timestamps. The subscription label is
+inferred from `usage.opencode.billing_source` observed on completed requests, or
+can be set explicitly with `opencode_go.plan`; unknown plans are left unnamed
+rather than guessed. Quota reset is not supported (`501`).
+
+Configuration lives under `opencode_go`: `max_concurrency` (default 2),
+`session_id` (default `cpa-main`), `user_agent` (default `opencode/1.2.0`),
+`base_url`, `console_url`, `plan` (`auto`, `go`, `go-plus`, `go-teams`), and
+`exclude_models`. Both endpoints require HTTPS. Set `console_url` to the final
+console endpoint and sign in again if the credential's issuer no longer matches.
+
 ## Google AI Studio
 
 Google AI Studio support embeds the MIT-licensed runtime from
@@ -278,7 +310,7 @@ plugins:
 ```
 
 Install `omc-free-tier` from the plugin store, then use the WorkBuddy / WorkBuddy
-AI / MiniMax Code / OpenCode Zen Free / Google AI Studio OAuth cards and add
+AI / MiniMax Code / OpenCode Zen Free / OpenCode Go / Google AI Studio OAuth cards and add
 SenseNova API-key auth files as above.
 
 ## Management console
@@ -298,7 +330,7 @@ provides:
   request metrics (self-tests and prompts/replies excluded).
 - **Providers** — one provider workspace with Credentials and Configuration panes.
   Credentials covers OAuth sign-in for WorkBuddy, WorkBuddy AI, MiniMax Code
-  China/Global and Google AI Studio, API-key/token forms for multiple SenseNova
+  China/Global, OpenCode Go and Google AI Studio, API-key/token forms for multiple SenseNova
   and ModelScope credentials, and enable/disable, refresh and delete actions.
   The OpenCode Zen Free keyless credential comes from CPA's own plugin card and
   has no add button on this page. Configuration keeps provider-specific fields
@@ -342,7 +374,7 @@ across view changes, uses explicit confirmation dialogs for destructive actions,
 and stores the current view in client-side hash routes such as
 `#/providers/sensenova/credentials` and `#/automation/accounts`.
 
-WorkBuddy, WorkBuddy AI, MiniMax Code, SenseNova, ModelScope and Google AI Studio
+WorkBuddy, WorkBuddy AI, MiniMax Code, OpenCode Go, SenseNova, ModelScope and Google AI Studio
 support any number of accounts or keys. OpenCode Zen Free has one shared keyless
 credential; adding it again replaces that credential. Provider and model switches
 keep credentials and configuration intact and only stop the plugin from publishing
@@ -372,12 +404,19 @@ settings live in nested objects:
 | `tool_markup_repair` | boolean | `false` | Opt-in conversion of leaked DSML tool-call markup in plain content into structured `tool_calls` without overwriting real tool calls |
 | `model_quota_skip_percent` | integer | `0` | Park a WorkBuddy (credential, model) locally when its `usage.quota` 24h window reaches this percentage until `reset_at` (`0` off, `1–100` on); model-scoped 429, no account penalty |
 | `provider_model_prefix` | boolean | `true` | Prefix advertised model IDs and display names with the provider instance (`workbuddy-ai/glm-5.3`, `WorkBuddy AI · GLM-5.3`); set `false` for unprefixed IDs and names |
-| `disabled_providers` | array | `[]` | Provider instances disabled at routing time: `workbuddy`, `workbuddy-ai`, `sensenova`, `modelscope`, `opencode-zen-free`, `minimax-code`, `aistudio2api` |
+| `disabled_providers` | array | `[]` | Provider instances disabled at routing time: `workbuddy`, `workbuddy-ai`, `sensenova`, `modelscope`, `opencode-zen-free`, `opencode-go`, `minimax-code`, `aistudio2api` |
 | `disabled_models` | array | `[]` | Provider-scoped catalogue model IDs disabled at routing time, written as `provider:model` with the bare model ID (for example `sensenova:glm-5.3`, regardless of `provider_model_prefix`) |
 | `automation` | object | disabled | WorkBuddy check-in / task-center / growth automation; see [docs/AUTOMATION.md](docs/AUTOMATION.md) |
 | `opencode_zen.max_concurrency` | integer | `2` | OpenCode Zen requests per credential (1–100) |
 | `opencode_zen.opencode_version` | string | `2.2.5` | Minimum OpenCode version claimed in `User-Agent` |
 | `opencode_zen.exclude_models` | array | `[]` | OpenCode Zen model IDs never advertised |
+| `opencode_go.max_concurrency` | integer | `2` | OpenCode Go requests per credential (1–100) |
+| `opencode_go.session_id` | string | `cpa-main` | Default `x-opencode-session` header |
+| `opencode_go.user_agent` | string | `opencode/1.2.0` | `User-Agent` sent to OpenCode Go |
+| `opencode_go.base_url` | string | `https://opencode.ai/inference/go` | OpenCode Go inference API base URL |
+| `opencode_go.console_url` | string | `https://opencode.ai/console` | OpenCode console/OAuth base URL |
+| `opencode_go.plan` | enum | `auto` | Subscription label: `auto`, `go`, `go-plus` or `go-teams` |
+| `opencode_go.exclude_models` | array | `[]` | OpenCode Go model IDs never advertised |
 | `sensenova.max_concurrency` | integer | `1` | SenseNova requests per credential (1–100) |
 | `sensenova.base_url` | string | `https://token.sensenova.cn/v1` | SenseNova OpenAI-compatible API base URL |
 | `sensenova.exclude_models` | array | `[]` | SenseNova model IDs never advertised |
@@ -402,7 +441,7 @@ WorkBuddy refuses chats whose `User-Agent` does not start `WorkBuddy/<version>`
 ## Public resources and security
 
 Public plugin resources are passive GET-only bytes: `logo.png`, `workbuddy.svg`,
-`codebuddy-color.svg`, `zen.png`, `sensenova.png`, `minimax.png`, `aistudio.svg`,
+`codebuddy-color.svg`, `zen.png`, `opencode-go.png`, `sensenova.png`, `minimax.png`, `aistudio.svg`,
 the AI Studio login instruction page (`aistudio-login`), the optional `omc.json`
 declaration, and the management console page (`automation`, `automation.css`,
 `automation.js`). They cannot start a login, read an auth directory, call a host
@@ -461,11 +500,13 @@ assets/logo.png             Neutral plugin sticker for the store
 assets/workbuddy.svg        WorkBuddy mark
 assets/codebuddy-color.svg  CodeBuddy mark for WorkBuddy AI
 assets/zen.png              OpenCode Zen mark
+assets/opencode-go.png      OpenCode Go mark
 assets/sensenova.png        SenseNova mark
 assets/minimax.png          MiniMax Code mark
 assets/aistudio.svg         Google AI Studio mark
 go/                         Shared plugin dispatch, WorkBuddy, SenseNova, MiniMax Code and AI Studio providers, tests
 go/internal/opencodezen/    OpenCode Zen provider, discovery, request shaping and tests
+go/internal/opencodego/     OpenCode Go OAuth, model routing, quota and protocol compatibility
 go/third_party/aistudio2api/ Embedded Google AI Studio runtime (MIT)
 go/assets/                  Embedded artwork, omc.json and management console UI
 go/automation/              Provider-agnostic automation engine

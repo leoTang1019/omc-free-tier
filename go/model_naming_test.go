@@ -70,6 +70,21 @@ func TestProviderModelPrefixQualifiesAllProvidersAndBuilds(t *testing.T) {
 		t.Fatalf("OpenCode Zen model = %+v", bigPickle)
 	}
 
+	var glmGo *pluginapi.ModelInfo
+	goModels := openCodeGoStaticModels().Models
+	for i, model := range goModels {
+		if trimModelPrefix(model.ID) == "glm-5.3" {
+			glmGo = &goModels[i]
+			break
+		}
+	}
+	if glmGo == nil {
+		t.Fatal("OpenCode Go static models did not include glm-5.3")
+	}
+	if glmGo.ID != "opencode-go/glm-5.3" || glmGo.DisplayName != "OpenCode Go · GLM-5.3" {
+		t.Fatalf("OpenCode Go model = %+v", glmGo)
+	}
+
 	for _, reg := range combinedStaticModels().Registrations {
 		if len(reg.Models) == 0 {
 			continue
@@ -130,9 +145,13 @@ func TestTrimModelPrefixHandlesProviderAndAuthPrefixes(t *testing.T) {
 		{"workbuddy-ai/glm-5.3", "glm-5.3"},
 		{"sensenova/glm-5.3", "glm-5.3"},
 		{"opencode-zen-free/big-pickle", "big-pickle"},
+		{"opencode-go/glm-5.3", "glm-5.3"},
+		{"opencode-go-oauth/glm-5.3", "glm-5.3"},
 		{"auth/workbuddy-ai/glm-5.3", "glm-5.3"},
 		{"auth/sensenova/glm-5.3", "glm-5.3"},
 		{"auth/opencode-zen-free/big-pickle", "big-pickle"},
+		{"auth/opencode-go/glm-5.3", "glm-5.3"},
+		{"auth/opencode-go-oauth/glm-5.3", "glm-5.3"},
 		{"vendor/model", "model"},
 		{"a/b/c", "b/c"},
 		{"sensenova/vendor/model", "vendor/model"},

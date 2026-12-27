@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/leoTang1019/omc-free-tier/automation"
+	"github.com/leoTang1019/omc-free-tier/internal/opencodego"
 	"github.com/leoTang1019/omc-free-tier/internal/opencodezen"
 	"gopkg.in/yaml.v3"
 )
@@ -61,7 +62,7 @@ type config struct {
 	RiskControl riskControlConfig `yaml:"risk_control"`
 	// DisabledProviders names provider instances this plugin does not route:
 	// workbuddy, workbuddy-ai, sensenova, modelscope, opencode-zen-free,
-	// minimax-code or aistudio2api.
+	// opencode-go, minimax-code or aistudio2api.
 	DisabledProviders []string `yaml:"disabled_providers"`
 	// DisabledModels names provider-scoped models this plugin never advertises
 	// or executes. Each entry is "provider:model"; existing per-provider
@@ -281,6 +282,7 @@ func automationConfigFieldDefault() map[string]any {
 }
 
 var configMu sync.RWMutex
+var configCommitMu sync.Mutex
 var currentConfig = defaults()
 
 func defaults() config {
@@ -375,20 +377,27 @@ func configure(raw []byte) error {
 		return err
 	}
 	c.automationResolved = resolvedAutomation
-	if err := opencodezen.ConfigureRoot(raw); err != nil {
-		return err
+	prepareProviders := [...]func([]byte) (func(), error){
+		opencodezen.PrepareRootConfig,
+		opencodego.PrepareRootConfig,
+		prepareSenseNovaConfig,
+		prepareModelScopeConfig,
+		prepareMiniMaxCodeConfig,
+		prepareAIStudio2APIConfig,
 	}
-	if err := configureSenseNova(raw); err != nil {
-		return err
+	var applyProviders [len(prepareProviders)]func()
+	for i, prepare := range prepareProviders {
+		apply, err := prepare(raw)
+		if err != nil {
+			return err
+		}
+		applyProviders[i] = apply
 	}
-	if err := configureModelScope(raw); err != nil {
-		return err
-	}
-	if err := configureMiniMaxCode(raw); err != nil {
-		return err
-	}
-	if err := configureAIStudio2API(raw); err != nil {
-		return err
+
+	configCommitMu.Lock()
+	defer configCommitMu.Unlock()
+	for _, apply := range applyProviders {
+		apply()
 	}
 	configMu.Lock()
 	currentConfig = c
@@ -443,7 +452,7 @@ func modelExcluded(model string) bool {
 // pluginProviderOrder is the stable order used by configuration validation and
 // the management console. WorkBuddy's two builds are separate provider
 // instances even though they share one CPA credential key.
-var pluginProviderOrder = []string{siteWorkBuddy, siteWorkBuddyAI, senseNovaProvider, modelScopeProvider, opencodezen.Provider(), miniMaxCodeProvider, aiStudioProvider}
+var pluginProviderOrder = []string{siteWorkBuddy, siteWorkBuddyAI, senseNovaProvider, modelScopeProvider, opencodezen.Provider(), opencodego.Provider(), miniMaxCodeProvider, aiStudioProvider}
 
 func normalizePluginProviderID(raw string) (string, bool) {
 	id := strings.ToLower(strings.TrimSpace(raw))
@@ -451,6 +460,8 @@ func normalizePluginProviderID(raw string) (string, bool) {
 		id = siteWorkBuddyAI
 	}
 	switch id {
+	case "opencode-go-oauth", "opencode_go":
+		id = opencodego.Provider()
 	case "minimax", "mcode", miniMaxCodeGlobalEntry, "minimax-code-intl":
 		id = miniMaxCodeProvider
 	case "aistudio", "google-aistudio":

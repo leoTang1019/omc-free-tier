@@ -116,6 +116,49 @@ following what OpenCode itself sends:
   calls until complete, cut-short handling, and bare JSON payload forwarding to the
   host's SSE framing.
 
+## OpenCode Go protocol references
+
+The OpenCode Go provider lives in `go/internal/opencodego/`. Its device-code OAuth
+flow, inference paths, model-catalogue handling and usage parsing were implemented
+after comparing the MIT-licensed
+[`CLIProxyAPI-OpenCode-Go-Plugin`](https://github.com/esauvisky/CLIProxyAPI-OpenCode-Go-Plugin)
+and the public OpenCode endpoints:
+
+- device authorization at `/console/auth/device/code` and
+  `/auth/device/token`, followed by `/api/user` and `/api/orgs` for account labels;
+- `Authorization: Bearer ...`, `x-opencode-session`, optional
+  `x-opencode-org-id`, and per-model upstream routing under
+  `https://opencode.ai/inference/go`;
+- live discovery from `/inference/go/v1/models` and the OpenAI Chat, OpenAI
+  Responses, Anthropic Messages and Google `generateContent` protocol families;
+- live allowance data from `/inference/go/v1/usage` (`rolling`, `weekly`,
+  `monthly`) and passive `usage.opencode.billing_source` plan identification.
+
+`assets/opencode-go.png` / `go/assets/opencode-go.png` are the OpenCode Go mark
+from that MIT-licensed plugin, used only to identify the subscribed service in the
+sign-in card and management console.
+
+The referenced project is MIT-licensed with the following notice:
+
+Copyright (c) 2026 esauvisky
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in the
+Software without restriction, including without limitation the rights to use, copy,
+modify, merge, publish, distribute, sublicense, and/or sell copies of the Software,
+and to permit persons to whom the Software is furnished to do so, subject to the
+following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE
+OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
 ## Google AI Studio protocol references
 
 The Google AI Studio provider is embedded from the MIT-licensed
@@ -141,6 +184,10 @@ the service a credential signs in to.
 
 `assets/zen.png` is OpenCode's own mark, drawn from the glyph in its public
 `logo-dark.svg`. It is the OpenCode Zen Free sign-in card.
+
+`assets/opencode-go.png` is the OpenCode Go mark used by the MIT-licensed
+`CLIProxyAPI-OpenCode-Go-Plugin`, described above. It identifies the OpenCode Go
+subscription card.
 
 `assets/sensenova.png` is SenseNova's official platform icon
 (`https://www.sensenova.cn/icon.png`), used to identify the SenseNova provider.

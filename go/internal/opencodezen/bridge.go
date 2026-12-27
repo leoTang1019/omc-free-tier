@@ -124,24 +124,24 @@ func ResetQuota() (pluginapi.QuotaResetResponse, error) {
 	return quotaReset()
 }
 
-// ConfigureRoot applies the opencode_zen subsection of the combined plugin YAML.
-func ConfigureRoot(raw []byte) error {
-	if len(raw) == 0 {
-		return configure(nil)
-	}
+// PrepareRootConfig validates the OpenCode Zen settings and returns their commit.
+func PrepareRootConfig(raw []byte) (func(), error) {
 	var root map[string]yaml.Node
 	if err := yaml.Unmarshal(raw, &root); err != nil {
-		return errors.New("invalid plugin configuration")
+		return nil, errors.New("invalid plugin configuration")
 	}
-	node, ok := root["opencode_zen"]
-	if !ok || node.Kind == 0 {
-		return configure(nil)
+	var sub []byte
+	if node := root["opencode_zen"]; node.Kind != 0 {
+		var err error
+		if sub, err = yaml.Marshal(&node); err != nil {
+			return nil, errors.New("invalid opencode-zen-free plugin configuration")
+		}
 	}
-	sub, err := yaml.Marshal(&node)
+	next, err := parseConfig(sub)
 	if err != nil {
-		return errors.New("invalid opencode-zen-free plugin configuration")
+		return nil, err
 	}
-	return configure(sub)
+	return func() { applyConfig(next) }, nil
 }
 
 // Provider returns the credential provider key this package owns.

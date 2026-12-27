@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/leoTang1019/omc-free-tier/internal/opencodego"
 	"github.com/leoTang1019/omc-free-tier/internal/opencodezen"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
@@ -54,6 +55,7 @@ func handleConsoleManagement(req pluginapi.ManagementRequest) (pluginapi.Managem
 			consoleSenseNovaProvider(),
 			consoleModelScopeProvider(),
 			consoleOpenCodeZenProvider(),
+			consoleOpenCodeGoProvider(),
 			consoleMiniMaxCodeProvider(),
 			consoleAIStudioProvider(),
 		},
@@ -308,6 +310,66 @@ func consoleOpenCodeZenProvider() consoleProviderModels {
 		ID:      opencodezen.Provider(),
 		Name:    "OpenCode Zen Free",
 		Enabled: providerEnabled(opencodezen.Provider()),
+		Models:  models,
+	}
+}
+
+func consoleOpenCodeGoProvider() consoleProviderModels {
+	byID := make(map[string]consoleModelEntry)
+	for _, info := range opencodego.CatalogModels() {
+		id := strings.ToLower(strings.TrimSpace(info.ID))
+		if id == "" {
+			continue
+		}
+		efforts := []string(nil)
+		if info.Thinking != nil {
+			efforts = append(efforts, info.Thinking.Levels...)
+		}
+		byID[id] = consoleModelEntry{
+			ID:             id,
+			Name:           firstNonEmpty(info.DisplayName, info.Name, id),
+			ContextLength:  info.ContextLength,
+			SupportsImages: containsFold(info.SupportedInputModalities, "image"),
+			Reasoning:      info.Thinking != nil || len(efforts) > 0,
+			Efforts:        efforts,
+		}
+	}
+	for _, raw := range opencodego.ExcludedModels() {
+		id := strings.ToLower(strings.TrimSpace(raw))
+		if id == "" {
+			continue
+		}
+		if _, ok := byID[id]; !ok {
+			byID[id] = consoleModelEntry{ID: id, Name: id}
+		}
+	}
+	for _, raw := range getConfig().DisabledModels {
+		provider, model, ok := strings.Cut(raw, ":")
+		if !ok || provider != opencodego.Provider() || model == "" {
+			continue
+		}
+		if _, exists := byID[model]; !exists {
+			byID[model] = consoleModelEntry{ID: model, Name: model}
+		}
+	}
+	models := make([]consoleModelEntry, 0, len(byID))
+	for id, entry := range byID {
+		disabledBy := make([]string, 0, 2)
+		if opencodego.ModelExcluded(id) {
+			disabledBy = append(disabledBy, "exclude_models")
+		}
+		if modelConfigDisabled(opencodego.Provider(), id) {
+			disabledBy = append(disabledBy, "disabled_models")
+		}
+		entry.Disabled = len(disabledBy) > 0
+		entry.DisabledBy = disabledBy
+		models = append(models, entry)
+	}
+	sortConsoleModels(models)
+	return consoleProviderModels{
+		ID:      opencodego.Provider(),
+		Name:    "OpenCode Go",
+		Enabled: providerEnabled(opencodego.Provider()),
 		Models:  models,
 	}
 }

@@ -46,12 +46,12 @@ func getModelScopeConfig() modelScopeConfig {
 	return currentModelScopeConfig
 }
 
-func configureModelScope(raw []byte) error {
+func prepareModelScopeConfig(raw []byte) (func(), error) {
 	next := defaultModelScopeConfig()
 	if len(raw) > 0 {
 		var root map[string]yaml.Node
 		if err := yaml.Unmarshal(raw, &root); err != nil {
-			return fmt.Errorf("invalid plugin configuration")
+			return nil, fmt.Errorf("invalid plugin configuration")
 		}
 		if node, ok := root["modelscope"]; ok && node.Kind != 0 {
 			var overlay struct {
@@ -60,7 +60,7 @@ func configureModelScope(raw []byte) error {
 				ExcludeModels  []string `yaml:"exclude_models"`
 			}
 			if err := node.Decode(&overlay); err != nil {
-				return fmt.Errorf("invalid modelscope plugin configuration")
+				return nil, fmt.Errorf("invalid modelscope plugin configuration")
 			}
 			if overlay.MaxConcurrency != nil {
 				next.MaxConcurrency = *overlay.MaxConcurrency
@@ -74,20 +74,21 @@ func configureModelScope(raw []byte) error {
 		}
 	}
 	if next.MaxConcurrency < 1 || next.MaxConcurrency > 100 {
-		return fmt.Errorf("invalid modelscope plugin configuration: max_concurrency must be 1-100")
+		return nil, fmt.Errorf("invalid modelscope plugin configuration: max_concurrency must be 1-100")
 	}
 	base, err := cleanModelScopeBaseURL(next.BaseURL)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	next.BaseURL = base
 	if next.ExcludeModels, err = cleanModelScopeModelList(next.ExcludeModels); err != nil {
-		return err
+		return nil, err
 	}
-	modelScopeConfigMu.Lock()
-	currentModelScopeConfig = next
-	modelScopeConfigMu.Unlock()
-	return nil
+	return func() {
+		modelScopeConfigMu.Lock()
+		currentModelScopeConfig = next
+		modelScopeConfigMu.Unlock()
+	}, nil
 }
 
 func cleanModelScopeModelList(values []string) ([]string, error) {

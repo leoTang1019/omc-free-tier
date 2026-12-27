@@ -62,12 +62,12 @@ func aiStudio2APIConfigFieldDefault() map[string]any {
 	}
 }
 
-func configureAIStudio2API(raw []byte) error {
+func prepareAIStudio2APIConfig(raw []byte) (func(), error) {
 	next := defaultAIStudio2APIConfig()
 	if len(raw) > 0 {
 		var root map[string]yaml.Node
 		if err := yaml.Unmarshal(raw, &root); err != nil {
-			return fmt.Errorf("invalid plugin configuration")
+			return nil, fmt.Errorf("invalid plugin configuration")
 		}
 		if node, ok := root[aiStudioProvider]; ok && node.Kind != 0 {
 			var overlay struct {
@@ -79,7 +79,7 @@ func configureAIStudio2API(raw []byte) error {
 				ExcludeModels         []string `yaml:"exclude_models"`
 			}
 			if err := node.Decode(&overlay); err != nil {
-				return fmt.Errorf("invalid aistudio2api plugin configuration")
+				return nil, fmt.Errorf("invalid aistudio2api plugin configuration")
 			}
 			next.DataDir = strings.TrimSpace(overlay.DataDir)
 			next.AccountsDir = strings.TrimSpace(overlay.AccountsDir)
@@ -93,13 +93,13 @@ func configureAIStudio2API(raw []byte) error {
 			if overlay.ExcludeModels != nil {
 				excluded, err := cleanAIStudioModelList(overlay.ExcludeModels)
 				if err != nil {
-					return err
+					return nil, err
 				}
 				next.ExcludeModels = excluded
 			}
 			nodeBytes, err := yaml.Marshal(node)
 			if err != nil {
-				return fmt.Errorf("invalid aistudio2api plugin configuration")
+				return nil, fmt.Errorf("invalid aistudio2api plugin configuration")
 			}
 			next.rawYAML = bytes.Clone(nodeBytes)
 		}
@@ -107,10 +107,11 @@ func configureAIStudio2API(raw []byte) error {
 	if len(next.rawYAML) == 0 {
 		next.rawYAML = []byte("{}")
 	}
-	aiStudioConfigMu.Lock()
-	currentAIStudioConfig = next
-	aiStudioConfigMu.Unlock()
-	return nil
+	return func() {
+		aiStudioConfigMu.Lock()
+		currentAIStudioConfig = next
+		aiStudioConfigMu.Unlock()
+	}, nil
 }
 
 func cleanAIStudioModelList(values []string) ([]string, error) {

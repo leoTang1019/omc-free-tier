@@ -8,7 +8,7 @@
   registration with `plugin schema version 10 is not supported`.
 - **CPA v8.0.49 or later** to load the plugin (schema 10 first shipped there), and
   **CPA v8.0.51 or later** for distinct per-entry names and logos on the WorkBuddy,
-  WorkBuddy AI, OpenCode Zen Free and Google AI Studio cards. On an older host the identifiers still
+  WorkBuddy AI, OpenCode Zen Free, OpenCode Go and Google AI Studio cards. On an older host the identifiers still
   work with the plugin's own default decoration.
 - **CPA v8.0.70 or later** for ModelScope and other API-key credentials declared
   through `credential_providers`: earlier hosts match only the OAuth
@@ -22,7 +22,7 @@
 
 Live sign-in and chat are not covered by an offline test. The unit tests drive
 upstream calls through fake senders, so the request and response shapes are
-checked, but live OAuth for WorkBuddy / MiniMax Code / OpenCode Zen / Google AI
+checked, but live OAuth for WorkBuddy / MiniMax Code / OpenCode Zen / OpenCode Go / Google AI
 Studio and live API-key calls for SenseNova still need real accounts. Verify
 against your own accounts before relying on a build, and report what you observe.
 
@@ -103,6 +103,14 @@ plugins:
         max_concurrency: 2
         opencode_version: 2.2.5
         exclude_models: []
+      opencode_go:
+        max_concurrency: 2
+        session_id: cpa-main
+        user_agent: opencode/1.2.0
+        base_url: https://opencode.ai/inference/go
+        console_url: https://opencode.ai/console
+        plan: auto
+        exclude_models: []
       sensenova:
         max_concurrency: 1
         base_url: https://token.sensenova.cn/v1
@@ -133,7 +141,7 @@ only for China personal accounts, and enterprise accounts skip all three.
 
 The plugin also registers an authenticated **OMC Free Tier 控制台** page in CPA's
 plugin pages sidebar (`/v0/resource/plugins/omc-free-tier/automation`). It manages
-multiple WorkBuddy / WorkBuddy AI / MiniMax Code / Google AI Studio OAuth accounts,
+multiple WorkBuddy / WorkBuddy AI / MiniMax Code / OpenCode Go / Google AI Studio OAuth accounts,
 multiple SenseNova API keys and ModelScope access tokens, the single OpenCode Zen
 Free keyless credential (added through CPA's own plugin card, so the console page
 has no add button for it), provider and model switches, provider settings, and the
@@ -269,7 +277,7 @@ macOS and Windows on both amd64 and arm64 are built by the release workflow when
 
 ## Sign in and account setup
 
-The plugin registers six OAuth-style login cards. SenseNova is intentionally not
+The plugin registers seven OAuth-style login cards. SenseNova is intentionally not
 one of them because it uses API-key credentials:
 
 | Entry identifier | Service | API host / behaviour |
@@ -277,16 +285,18 @@ one of them because it uses API-key credentials:
 | `workbuddy` | WorkBuddy (China) | `https://copilot.tencent.com` |
 | `workbuddy-ai` | WorkBuddy AI (international) | `https://www.workbuddy.ai` |
 | `opencode-zen-free` | OpenCode Zen Free | Keyless; first poll returns the public credential |
+| `opencode-go` | OpenCode Go | OpenCode console device-code OAuth for Go / Go Plus / Go Teams |
 | `minimax-code` | MiniMax Code (China) | `https://agent.minimax.cn` device-code OAuth |
 | `minimax-code-global` | MiniMax Code (Global) | `https://agent.minimax.io` device-code OAuth |
 | `aistudio2api` | Google AI Studio | Local browser sign-in on the CPA machine, or import an AI Studio credential JSON |
 
 The China WorkBuddy card carries WorkBuddy's mark, the international card carries
-CodeBuddy's mark, OpenCode Zen uses its own mark, both MiniMax Code cards use
+CodeBuddy's mark, OpenCode Zen and OpenCode Go use their own marks, both MiniMax Code cards use
 MiniMax's mark, and Google AI Studio uses the plugin's AI Studio star mark.
 WorkBuddy's two entries share
 the `"type": "workbuddy"` credential and executor. OpenCode Zen stores its own
-`"type": "opencode-zen-free"` public credential. MiniMax Code entries share the
+`"type": "opencode-zen-free"` public credential; OpenCode Go stores
+`"type": "opencode-go"` OAuth or API-key credentials. MiniMax Code entries share the
 `"type": "minimax-code"` credential shape and executor while recording their region
 in `region` and `oauth_provider`. Google AI Studio stores `"type": "aistudio2api"`
 with `account_id` / `storage_state` and accepts the credential aliases `aistudio`
@@ -300,6 +310,7 @@ use:
 GET /v8/management/oauth/auth-url?provider=workbuddy
 GET /v8/management/oauth/auth-url?provider=workbuddy-ai
 GET /v8/management/oauth/auth-url?provider=opencode-zen-free
+GET /v8/management/oauth/auth-url?provider=opencode-go
 GET /v8/management/oauth/auth-url?provider=minimax-code
 GET /v8/management/oauth/auth-url?provider=minimax-code-global
 GET /v8/management/oauth/auth-url?provider=aistudio2api
@@ -309,7 +320,7 @@ The caller must supply the management key in the `Authorization: Bearer ...`
 header. Do not put the key in a URL. Use the URL returned by CPA to complete the
 sign-in in the browser. A request without that header cannot initiate a flow.
 Public plugin resources serve only the static `logo.png`, `workbuddy.svg`,
-`codebuddy-color.svg`, `zen.png`, `sensenova.png`, `minimax.png`, `aistudio.svg`,
+`codebuddy-color.svg`, `zen.png`, `opencode-go.png`, `sensenova.png`, `minimax.png`, `aistudio.svg`,
 `aistudio-login` (sign-in instructions), `omc.json` assets and the management
 console page resources; other paths answer 404 and a non-GET request answers 405.
 Public resources never call host callbacks or start a login.
@@ -530,6 +541,49 @@ Signing in again replaces that one file. There is no personal free-tier account.
   `opencode_version` (default 2.2.5, never downgraded below the updater's answer),
   and `exclude_models`.
 
+## OpenCode Go
+
+OpenCode Go uses the `opencode-go` credential provider and supports Go, Go Plus
+and Go Teams subscriptions.
+
+1. Start device authorization from the `opencode-go` card or
+   `GET /v8/management/oauth/auth-url?provider=opencode-go`, open the returned
+   OpenCode console URL, and approve the displayed user code. Pending and
+   `slow_down` polls stay pending; expired, denied and invalid states end the
+   login with an error.
+2. Successful login stores `"type": "opencode-go"` with `access_token`,
+   `refresh_token`, `expires_at_ms`, `org_id`, `email` and the selected
+   organization. API-key or native OpenCode CLI credential JSON can also be
+   imported; `opencode-go-oauth` and `opencode_go` are accepted type aliases.
+   Host-managed metadata such as `note`, `priority`, `proxy_url` and `headers`
+   is preserved through parse and refresh.
+3. Refresh sends the stored refresh token to the configured HTTPS console's
+   device-token endpoint. Concurrent refreshes for one credential share one
+   exchange. If the stored issuer no longer matches the configured console or
+   the endpoint rejects the token, sign in again. Device OAuth requests do not
+   follow redirects. They use CPA's OAuth session or global proxy settings,
+   with the credential's `proxy_url` taking precedence during refresh.
+4. Model discovery reads `/inference/go/v1/models`, keeps chat models, and
+   preserves each model's native API protocol. Execution routes OpenAI Chat
+   requests to Chat Completions, Responses, Anthropic Messages, or Gemini
+   `generateContent` / `streamGenerateContent` as named by the live API map.
+   Responses, Anthropic and Gemini responses are converted back to OpenAI for
+   CPA. Streams distinguish output limits from connections that close before
+   a completion marker. Model discovery keeps its cache for the configured
+   inference endpoint and briefly backs off after a failed listing.
+5. Quota calls `GET /inference/go/v1/usage` with the credential's bearer token and
+   optional `x-opencode-org-id`, and returns the shared 5-hour, weekly and
+   monthly windows with reset timestamps. Plan labels (`go`, `go-plus`,
+   `go-teams`) come from observed `usage.opencode.billing_source`, credential
+   metadata or `opencode_go.plan`; unknown plans stay unnamed.
+
+Configuration lives under `opencode_go`: `max_concurrency` (default 2),
+`session_id` (default `cpa-main`), `user_agent` (default `opencode/1.2.0`),
+`base_url`, `console_url`, `plan` (`auto`, `go`, `go-plus`, `go-teams`) and
+`exclude_models`. `base_url` and `console_url` require HTTPS. Use the final
+console endpoint when setting a custom URL. Token counting and quota reset
+are not supported (`501`).
+
 ## MiniMax Code OAuth accounts
 
 MiniMax Code signs in with the public `mcode-public` OAuth client using the device
@@ -642,7 +696,7 @@ empty or mismatched session. Host-managed fields such as `note`, `priority`,
 
 ## Models and routing
 
-SenseNova, OpenCode Zen and Google AI Studio use their own discovery rules described above. For
+SenseNova, OpenCode Zen, OpenCode Go and Google AI Studio use their own discovery rules described above. For
 WorkBuddy, model IDs are the ids of the build's `/v3/config`, lowercased for CPA
 routing. The plugin reads the `cli` agent's model list from that config once per
 credential and caches it for ten minutes; a lookup that misses refreshes it once.
@@ -650,9 +704,9 @@ credential and caches it for ten minutes; a lookup that misses refreshes it once
 With `provider_model_prefix: true` (the default), the plugin qualifies every
 published model ID with the provider instance: `workbuddy/<id>` for the China
 build, `workbuddy-ai/<id>` for the international build, `sensenova/<id>`,
-`modelscope/<id>`, `opencode-zen-free/<id>` and `aistudio2api/<id>`. The display
+`modelscope/<id>`, `opencode-zen-free/<id>`, `opencode-go/<id>` and `aistudio2api/<id>`. The display
 name is prefixed with the human provider label (`WorkBuddy`, `WorkBuddy AI`,
-`SenseNova`, `ModelScope`, `OpenCode Zen`, `Google AI Studio`), unless the name
+`SenseNova`, `ModelScope`, `OpenCode Zen`, `OpenCode Go`, `Google AI Studio`), unless the name
 already starts with that label. This keeps duplicate models such as
 `glm-5.3` from WorkBuddy, WorkBuddy AI and SenseNova as separate picker entries
 with separate routing. Executors strip the provider tag, and an outer CPA auth
@@ -767,7 +821,7 @@ POST /v8/management/plugins/omc-free-tier/quota
 ```
 
 `GET` describes the plugin's supported providers (`workbuddy`, `sensenova`,
-`modelscope`, `opencode-zen-free`, `minimax-code`, `aistudio2api`), display name
+`modelscope`, `opencode-zen-free`, `opencode-go`, `minimax-code`, `aistudio2api`), display name
 `OMC Free Tier`, reset not supported. For a
 WorkBuddy credential, `POST` fetches its credits from
 `POST /billing/meter/get-user-resource-summary` and the plan's cycle from
@@ -784,6 +838,13 @@ a Token Plan the plugin reports the op-credit balance and no windows.
 For `sensenova`, `modelscope` and `opencode-zen-free`, `POST` returns the plan
 name and empty buckets because neither service documents a remaining-balance API;
 no balance is invented.
+
+For `opencode-go`, `POST` reads `/inference/go/v1/usage` and reports one
+`OpenCode Go Allowance` group with `5h`, `weekly` and `monthly` buckets. Each
+bucket carries the remaining fraction and OpenCode's `resetsAt` timestamp; a
+`rate-limited` window reports zero. The subscription label is inferred from
+observed billing source or `opencode_go.plan` and omitted when unknown. Reset is
+not supported (`501`).
 
 For `aistudio2api`, `POST` returns the account's catalog model count, benefit
 tier and cooldown readiness. The embedded runtime reports a 0–1 readiness

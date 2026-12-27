@@ -37,12 +37,12 @@ func getSenseNovaConfig() senseNovaConfig {
 	return currentSenseNovaConfig
 }
 
-func configureSenseNova(raw []byte) error {
+func prepareSenseNovaConfig(raw []byte) (func(), error) {
 	next := defaultSenseNovaConfig()
 	if len(raw) > 0 {
 		var root map[string]yaml.Node
 		if err := yaml.Unmarshal(raw, &root); err != nil {
-			return fmt.Errorf("invalid plugin configuration")
+			return nil, fmt.Errorf("invalid plugin configuration")
 		}
 		if node, ok := root["sensenova"]; ok && node.Kind != 0 {
 			var overlay struct {
@@ -51,7 +51,7 @@ func configureSenseNova(raw []byte) error {
 				ExcludeModels  []string `yaml:"exclude_models"`
 			}
 			if err := node.Decode(&overlay); err != nil {
-				return fmt.Errorf("invalid sensenova plugin configuration")
+				return nil, fmt.Errorf("invalid sensenova plugin configuration")
 			}
 			if overlay.MaxConcurrency != nil {
 				next.MaxConcurrency = *overlay.MaxConcurrency
@@ -65,20 +65,21 @@ func configureSenseNova(raw []byte) error {
 		}
 	}
 	if next.MaxConcurrency < 1 || next.MaxConcurrency > 100 {
-		return fmt.Errorf("invalid sensenova plugin configuration: max_concurrency must be 1-100")
+		return nil, fmt.Errorf("invalid sensenova plugin configuration: max_concurrency must be 1-100")
 	}
 	base, err := cleanSenseNovaBaseURL(next.BaseURL)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	next.BaseURL = base
 	if next.ExcludeModels, err = cleanSenseNovaModelList(next.ExcludeModels); err != nil {
-		return err
+		return nil, err
 	}
-	senseNovaConfigMu.Lock()
-	currentSenseNovaConfig = next
-	senseNovaConfigMu.Unlock()
-	return nil
+	return func() {
+		senseNovaConfigMu.Lock()
+		currentSenseNovaConfig = next
+		senseNovaConfigMu.Unlock()
+	}, nil
 }
 
 func cleanSenseNovaModelList(values []string) ([]string, error) {

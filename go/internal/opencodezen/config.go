@@ -43,30 +43,33 @@ func defaults() config {
 
 func getConfig() config { configMu.RLock(); defer configMu.RUnlock(); return currentConfig }
 
-func configure(raw []byte) error {
+func parseConfig(raw []byte) (config, error) {
 	c := defaults()
 	if len(raw) > 0 {
 		if err := yaml.Unmarshal(raw, &c); err != nil {
-			return fmt.Errorf("invalid plugin configuration")
+			return config{}, fmt.Errorf("invalid plugin configuration")
 		}
 	}
 	if c.MaxConcurrency < 1 || c.MaxConcurrency > 100 {
-		return fmt.Errorf("invalid opencode-zen-free plugin configuration: max_concurrency must be 1-100")
+		return config{}, fmt.Errorf("invalid opencode-zen-free plugin configuration: max_concurrency must be 1-100")
 	}
 	var err error
 	if c.OpenCodeVersion, err = cleanVersion(c.OpenCodeVersion, "opencode_version"); err != nil {
-		return err
+		return config{}, err
 	}
 	if c.ExcludeModels, err = cleanModelList(c.ExcludeModels); err != nil {
-		return err
+		return config{}, err
 	}
+	return c, nil
+}
+
+func applyConfig(c config) {
 	configMu.Lock()
 	currentConfig = c
 	configMu.Unlock()
 	// A configuration that names a newer OpenCode release than the last answer
 	// takes effect at once; the version cache never downgrades it.
 	adoptConfiguredVersion()
-	return nil
 }
 
 // cleanModelList normalizes the model ids a config names: trimmed, lowercased,

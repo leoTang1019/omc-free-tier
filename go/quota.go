@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/leoTang1019/omc-free-tier/internal/opencodego"
 	"github.com/leoTang1019/omc-free-tier/internal/opencodezen"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
@@ -82,7 +83,7 @@ type enterpriseUsage struct {
 // providers to their own capability handlers.
 func quotaDescription() pluginapi.QuotaDescribeResponse {
 	return pluginapi.QuotaDescribeResponse{
-		SupportedProviders: []string{credentialProvider, senseNovaProvider, modelScopeProvider, opencodezen.Provider(), miniMaxCodeProvider, aiStudioProvider},
+		SupportedProviders: []string{credentialProvider, senseNovaProvider, modelScopeProvider, opencodezen.Provider(), opencodego.Provider(), miniMaxCodeProvider, aiStudioProvider},
 		DisplayName:        "OMC Free Tier",
 		SupportsReset:      false,
 	}

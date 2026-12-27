@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 
+	"github.com/leoTang1019/omc-free-tier/internal/opencodego"
 	"github.com/leoTang1019/omc-free-tier/internal/opencodezen"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
@@ -18,6 +19,9 @@ var pluginModelPrefixes = map[string]struct{}{
 	senseNovaProvider:      {},
 	modelScopeProvider:     {},
 	opencodezen.Provider(): {},
+	opencodego.Provider():  {},
+	"opencode-go-oauth":    {},
+	"opencode_go":          {},
 	miniMaxCodeProvider:    {},
 	aiStudioProvider:       {},
 	"aistudio":             {},
@@ -44,6 +48,8 @@ func providerModelTag(instance string) (prefix, label string) {
 		return modelScopeProvider, modelScopeDisplayName
 	case opencodezen.Provider():
 		return opencodezen.Provider(), "OpenCode Zen"
+	case opencodego.Provider():
+		return opencodego.Provider(), "OpenCode Go"
 	case miniMaxCodeProvider:
 		return miniMaxCodeProvider, miniMaxCodeDisplayName
 	case aiStudioProvider:
