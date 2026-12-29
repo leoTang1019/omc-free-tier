@@ -142,7 +142,7 @@ only for China personal accounts, and enterprise accounts skip all three.
 The plugin also registers an authenticated **OMC Free Tier 控制台** page in CPA's
 plugin pages sidebar (`/v0/resource/plugins/omc-free-tier/automation`). It manages
 multiple WorkBuddy / WorkBuddy AI / MiniMax Code / OpenCode Go / Google AI Studio OAuth accounts,
-multiple SenseNova API keys and ModelScope access tokens, the single OpenCode Zen
+multiple SenseNova API keys, ModelScope access tokens and directly entered OpenCode Go API keys, the single OpenCode Zen
 Free keyless credential (added through CPA's own plugin card, so the console page
 has no add button for it), provider and model switches, provider settings, and the
 WorkBuddy automation scheduler. The console is organized into Overview, Providers,
@@ -285,7 +285,7 @@ one of them because it uses API-key credentials:
 | `workbuddy` | WorkBuddy (China) | `https://copilot.tencent.com` |
 | `workbuddy-ai` | WorkBuddy AI (international) | `https://www.workbuddy.ai` |
 | `opencode-zen-free` | OpenCode Zen Free | Keyless; first poll returns the public credential |
-| `opencode-go` | OpenCode Go | OpenCode console device-code OAuth for Go / Go Plus / Go Teams |
+| `opencode-go` | OpenCode Go | OpenCode console device-code OAuth for Go / Go Plus / Go Teams, or a directly entered API key |
 | `minimax-code` | MiniMax Code (China) | `https://agent.minimax.cn` device-code OAuth |
 | `minimax-code-global` | MiniMax Code (Global) | `https://agent.minimax.io` device-code OAuth |
 | `aistudio2api` | Google AI Studio | Local browser sign-in on the CPA machine, or import an AI Studio credential JSON |
@@ -553,17 +553,25 @@ and Go Teams subscriptions.
    login with an error.
 2. Successful login stores `"type": "opencode-go"` with `access_token`,
    `refresh_token`, `expires_at_ms`, `org_id`, `email` and the selected
-   organization. API-key or native OpenCode CLI credential JSON can also be
-   imported; `opencode-go-oauth` and `opencode_go` are accepted type aliases.
-   Host-managed metadata such as `note`, `priority`, `proxy_url` and `headers`
-   is preserved through parse and refresh.
-3. Refresh sends the stored refresh token to the configured HTTPS console's
+   organization. Native OpenCode CLI credential JSON can also be imported;
+   `opencode-go-oauth` and `opencode_go` are accepted type aliases. Host-managed
+   metadata such as `note`, `priority`, `proxy_url` and `headers` is preserved
+   through parse and refresh.
+3. An OpenCode Go API key can be entered directly from the console's **填入 API Key**
+   form or saved through
+   `POST /v0/management/plugins/omc-free-tier/opencode-go/accounts` with JSON
+   fields `api_key` and optional `label`. The plugin stores a private
+   `"type": "opencode-go"` auth file containing `api_key` and `label`, sends it
+   as `Authorization: Bearer <api_key>`, and never echoes it back or copies it
+   into metadata. Re-submitting the same key updates the same file. API-key
+   credentials have no refresh token, so refresh leaves them unchanged.
+4. Refresh sends the stored refresh token to the configured HTTPS console's
    device-token endpoint. Concurrent refreshes for one credential share one
    exchange. If the stored issuer no longer matches the configured console or
    the endpoint rejects the token, sign in again. Device OAuth requests do not
    follow redirects. They use CPA's OAuth session or global proxy settings,
    with the credential's `proxy_url` taking precedence during refresh.
-4. Model discovery reads `/inference/go/v1/models`, keeps chat models, and
+5. Model discovery reads `/inference/go/v1/models`, keeps chat models, and
    preserves each model's native API protocol. Execution routes OpenAI Chat
    requests to Chat Completions, Responses, Anthropic Messages, or Gemini
    `generateContent` / `streamGenerateContent` as named by the live API map.
@@ -571,7 +579,7 @@ and Go Teams subscriptions.
    CPA. Streams distinguish output limits from connections that close before
    a completion marker. Model discovery keeps its cache for the configured
    inference endpoint and briefly backs off after a failed listing.
-5. Quota calls `GET /inference/go/v1/usage` with the credential's bearer token and
+6. Quota calls `GET /inference/go/v1/usage` with the credential's bearer token and
    optional `x-opencode-org-id`, and returns the shared 5-hour, weekly and
    monthly windows with reset timestamps. Plan labels (`go`, `go-plus`,
    `go-teams`) come from observed `usage.opencode.billing_source`, credential

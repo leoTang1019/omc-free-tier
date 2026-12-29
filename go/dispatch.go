@@ -14,7 +14,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-var pluginVersion = "0.18.0"
+var pluginVersion = "0.19.0"
 
 type rpcAuthStart struct {
 	pluginapi.AuthLoginStartRequest
@@ -546,6 +546,7 @@ func handleMethod(method string, raw []byte) (any, error) {
 				{"method": "POST", "path": "/plugins/" + pluginStoreID + "/automation/run", "description": "Run a provider/job/account automation manually."},
 				{"method": "POST", "path": "/plugins/" + pluginStoreID + "/sensenova/accounts", "description": "Save a SenseNova API key as a private auth file without echoing the key."},
 				{"method": "POST", "path": "/plugins/" + pluginStoreID + "/modelscope/accounts", "description": "Save a ModelScope access token as a private auth file without echoing the token."},
+				{"method": "POST", "path": "/plugins/" + pluginStoreID + "/opencode-go/accounts", "description": "Save an OpenCode Go API key as a private auth file without echoing the key."},
 				{"method": "GET", "path": "/plugins/" + pluginStoreID + "/models", "description": "Known models and provider/model enablement state for the management console."},
 				{"method": "POST", "path": "/plugins/" + pluginStoreID + "/models/test", "description": "Run one buffered chat completion against a single model, trying available credentials until one succeeds."},
 				{"method": "POST", "path": "/plugins/" + pluginStoreID + "/models/busy", "description": "Read-only CN /v2/chat/busy model busy levels (observation only; never affects routing or cooldowns)."},
@@ -557,7 +558,7 @@ func handleMethod(method string, raw []byte) (any, error) {
 				{"path": "/" + workbuddyMark, "menu": "", "description": "WorkBuddy mark for the China build's sign-in entry."},
 				{"path": "/" + aiLogo, "menu": "", "description": "CodeBuddy mark for the WorkBuddy AI sign-in entry."},
 				{"path": "/" + zenMark, "menu": "", "description": "OpenCode Zen mark for the keyless sign-in entry."},
-				{"path": "/" + openCodeGoMark, "menu": "", "description": "OpenCode Go mark for its OAuth sign-in entry."},
+				{"path": "/" + openCodeGoMark, "menu": "", "description": "OpenCode Go mark for its OAuth and API-key credential entries."},
 				{"path": "/" + senseNovaMark, "menu": "", "description": "SenseNova provider mark."},
 				{"path": "/" + modelScopeMark, "menu": "", "description": "ModelScope provider mark."},
 				{"path": "/" + minimaxMark, "menu": "", "description": "MiniMax Code mark for the OAuth sign-in entries."},
@@ -594,6 +595,9 @@ func handleMethod(method string, raw []byte) (any, error) {
 		}
 		if isModelScopeManagementPath(r.Path) {
 			return handleModelScopeAccountManagement(r.ManagementRequest)
+		}
+		if isOpenCodeGoManagementPath(r.Path) {
+			return handleOpenCodeGoAccountManagement(r.ManagementRequest)
 		}
 		return handleManagementResource(r.ManagementRequest)
 	case "model.static":

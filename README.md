@@ -54,7 +54,7 @@ service keeps its own CPA credential provider key.
 | SenseNova (public beta) | `sensenova` | API-key auth file (`"type": "sensenova"`) | `https://token.sensenova.cn/v1` |
 | ModelScope API-Inference | `modelscope` | API-key auth file (`"type": "modelscope"`) | `https://api-inference.modelscope.cn/v1` |
 | OpenCode Zen Free | `opencode-zen-free` | Keyless card `opencode-zen-free` (first poll completes) | `https://opencode.ai/inference/openai/v1` |
-| OpenCode Go | `opencode-go` | OAuth card `opencode-go` (device code) or credential JSON | `https://opencode.ai/inference/go` |
+| OpenCode Go | `opencode-go` | OAuth card `opencode-go` (device code), console API-key form or credential JSON | `https://opencode.ai/inference/go` |
 | Google AI Studio | `aistudio2api` | OAuth card `aistudio2api` (local browser) or AI Studio credential JSON | `https://aistudio.google.com` |
 
 All providers flow through the same plugin backend while keeping separate
@@ -242,10 +242,19 @@ unless the credential has an explicit `proxy_url`.
 OpenCode Go adds paid Go / Go Plus / Go Teams subscriptions through the
 `opencode-go` provider key. The `opencode-go` OAuth card uses OpenCode's device
 flow (`/console/auth/device/code` and `/auth/device/token`); credentials can also
-be imported as `"type": "opencode-go"` (`opencode-go-oauth` and native OpenCode
-CLI credential JSON are accepted aliases). Access and refresh tokens are kept in
-`StorageJSON`, refreshed with a single-flight exchange per credential, and
+be added by pasting an API key in the console's **填入 API Key** form, or imported
+as `"type": "opencode-go"` (`opencode-go-oauth` and native OpenCode CLI
+credential JSON are accepted aliases). OAuth access and refresh tokens are kept
+in `StorageJSON`, refreshed with a single-flight exchange per credential, and
 never copied into metadata.
+
+API-key accounts are saved through
+`POST /v0/management/plugins/omc-free-tier/opencode-go/accounts` with JSON
+fields `api_key` and optional `label`. The plugin stores them as private
+`"type": "opencode-go"` auth files with `api_key` and `label`, sends the key as
+`Authorization: Bearer <api_key>`, and never echoes it back or copies it into
+metadata. Re-submitting the same key updates the same file. API-key credentials
+have no refresh token, so refresh leaves them unchanged.
 
 Model discovery reads `/inference/go/v1/models`, excludes decision/embedding
 entries, and retains each chat model's native protocol. Execution routes each
@@ -330,8 +339,9 @@ provides:
   request metrics (self-tests and prompts/replies excluded).
 - **Providers** — one provider workspace with Credentials and Configuration panes.
   Credentials covers OAuth sign-in for WorkBuddy, WorkBuddy AI, MiniMax Code
-  China/Global, OpenCode Go and Google AI Studio, API-key/token forms for multiple SenseNova
-  and ModelScope credentials, and enable/disable, refresh and delete actions.
+  China/Global, OpenCode Go and Google AI Studio, API-key/token forms for multiple
+  SenseNova, ModelScope and OpenCode Go credentials, and enable/disable, refresh
+  and delete actions.
   The OpenCode Zen Free keyless credential comes from CPA's own plugin card and
   has no add button on this page. Configuration keeps provider-specific fields
   together and places the shared provider model-prefix switch once.

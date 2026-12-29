@@ -184,7 +184,7 @@ func TestManagementRoutesAndManualRun(t *testing.T) {
 	}
 	reg := out.(map[string]any)
 	routes := reg["routes"].([]map[string]any)
-	if len(routes) != 9 || routes[0]["method"] != "GET" || routes[0]["path"] != "/plugins/"+pluginStoreID+"/automation" {
+	if len(routes) != 10 || routes[0]["method"] != "GET" || routes[0]["path"] != "/plugins/"+pluginStoreID+"/automation" {
 		t.Fatalf("routes = %+v", routes)
 	}
 	if routes[1]["method"] != "POST" || routes[1]["path"] != "/plugins/"+pluginStoreID+"/automation/run" {
@@ -196,11 +196,14 @@ func TestManagementRoutesAndManualRun(t *testing.T) {
 	if routes[3]["method"] != "POST" || routes[3]["path"] != "/plugins/"+pluginStoreID+"/modelscope/accounts" {
 		t.Fatalf("ModelScope account route = %+v", routes[3])
 	}
-	if routes[4]["method"] != "GET" || routes[4]["path"] != "/plugins/"+pluginStoreID+"/models" {
-		t.Fatalf("console models route = %+v", routes[4])
+	if routes[4]["method"] != "POST" || routes[4]["path"] != "/plugins/"+pluginStoreID+"/opencode-go/accounts" {
+		t.Fatalf("OpenCode Go account route = %+v", routes[4])
 	}
-	if routes[5]["method"] != "POST" || routes[5]["path"] != "/plugins/"+pluginStoreID+"/models/test" {
-		t.Fatalf("console model self-test route = %+v", routes[5])
+	if routes[5]["method"] != "GET" || routes[5]["path"] != "/plugins/"+pluginStoreID+"/models" {
+		t.Fatalf("console models route = %+v", routes[5])
+	}
+	if routes[6]["method"] != "POST" || routes[6]["path"] != "/plugins/"+pluginStoreID+"/models/test" {
+		t.Fatalf("console model self-test route = %+v", routes[6])
 	}
 
 	res, err := handleMethod("management.handle", mustJSON(t, map[string]any{

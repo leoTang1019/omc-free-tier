@@ -178,6 +178,7 @@
                       <button id="btnAddMiniMaxGlobal" class="btn btn-secondary" type="button" hidden><svg aria-hidden="true"><use href="#icon-plus"></use></svg><span>添加国际版账号</span></button>
                       <button id="btnAddAIStudio" class="btn btn-primary" type="button" hidden><svg aria-hidden="true"><use href="#icon-plus"></use></svg><span>添加 Google 账号</span></button>
                       <button id="btnAddOpenCodeGo" class="btn btn-primary" type="button" hidden><svg aria-hidden="true"><use href="#icon-plus"></use></svg><span>添加 OpenCode Go 账号</span></button>
+                      <button id="btnShowOpenCodeGoKeyForm" class="btn btn-secondary" type="button" hidden aria-expanded="false"><svg aria-hidden="true"><use href="#icon-plus"></use></svg><span>填入 API Key</span></button>
                       <button id="btnShowSenseForm" class="btn btn-primary" type="button" hidden aria-expanded="false"><svg aria-hidden="true"><use href="#icon-plus"></use></svg><span>添加 API Key</span></button>
                       <button id="btnShowModelScopeForm" class="btn btn-primary" type="button" hidden aria-expanded="false"><svg aria-hidden="true"><use href="#icon-plus"></use></svg><span>添加 Access Token</span></button>
                     </div>
@@ -246,6 +247,30 @@
                         </div>
                       </form>
                       <p class="fineprint">每个不同令牌保存为独立凭证；重复提交同一令牌会更新原凭证。</p>
+                    </section>
+
+                    <section id="openCodeGoKeyPanel" class="panel form-panel" hidden>
+                      <div class="panel-head">
+                        <div>
+                          <div class="eyebrow">OPENCODE GO API KEY</div>
+                          <h2>填入 OpenCode Go API Key</h2>
+                        </div>
+                        <button class="btn btn-quiet btn-sm" type="button" data-close-credential-form="openCodeGoKeyPanel">收起</button>
+                      </div>
+                      <form id="openCodeGoKeyForm" class="form-grid">
+                        <div class="field">
+                          <label for="openCodeGoKey">API Key</label>
+                          <input id="openCodeGoKey" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 OpenCode Go API Key">
+                        </div>
+                        <div class="field">
+                          <label for="openCodeGoLabel">显示名称（可选）</label>
+                          <input id="openCodeGoLabel" type="text" autocomplete="off" placeholder="例如：主力账号">
+                        </div>
+                        <div class="field field-action">
+                          <button class="btn btn-primary" type="submit">保存 API Key</button>
+                        </div>
+                      </form>
+                      <p class="fineprint">API Key 以 Bearer 方式直接调用 OpenCode Go；每个不同 Key 保存为独立凭证，重复提交同一 Key 会更新原凭证，密钥不会回显。</p>
                     </section>
 
                     <section class="panel">

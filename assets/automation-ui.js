@@ -9,6 +9,7 @@
   var OBSERVABILITY_RELEASE_PATH = "/v0/management/plugins/omc-free-tier/observability/release-restriction";
   var SENSENOVA_ACCOUNTS_PATH = "/v0/management/plugins/omc-free-tier/sensenova/accounts";
   var MODELSCOPE_ACCOUNTS_PATH = "/v0/management/plugins/omc-free-tier/modelscope/accounts";
+  var OPENCODE_GO_ACCOUNTS_PATH = "/v0/management/plugins/omc-free-tier/opencode-go/accounts";
   var CREDENTIALS_PATH = "/v8/management/credentials";
   var CREDENTIAL_STATUS_PATH = "/v8/management/credentials/status";
   var CREDENTIAL_REFRESH_PATH = "/v8/management/credentials/refresh";
@@ -80,9 +81,9 @@
       region: "Go 订阅",
       logo: "opencode-go.png",
       auth: "oauth",
-      authLabel: "设备码 OAuth",
+      authLabel: "设备码 OAuth / API Key",
       multi: true,
-      description: "OpenCode Go / Go Plus / Go Teams 订阅设备码 OAuth 授权，支持多个账号与 5h / 周 / 月额度查询。"
+      description: "OpenCode Go / Go Plus / Go Teams 订阅支持设备码 OAuth 或直接填入 API Key，支持多个账号与 5h / 周 / 月额度查询。"
     },
     "minimax-code": {
       id: "minimax-code",
@@ -1156,15 +1157,15 @@
   }
 
   function resetCredentialForms() {
-    ["senseNovaKeyPanel", "modelScopeTokenPanel"].forEach(function (id) {
+    ["senseNovaKeyPanel", "modelScopeTokenPanel", "openCodeGoKeyPanel"].forEach(function (id) {
       var panel = $(id);
       if (panel) panel.hidden = true;
     });
-    ["senseKey", "modelScopeToken"].forEach(function (id) {
+    ["senseKey", "modelScopeToken", "openCodeGoKey"].forEach(function (id) {
       var input = $(id);
       if (input) input.value = "";
     });
-    ["btnShowSenseForm", "btnShowModelScopeForm"].forEach(function (id) {
+    ["btnShowSenseForm", "btnShowModelScopeForm", "btnShowOpenCodeGoKeyForm"].forEach(function (id) {
       var btn = $(id);
       if (btn) btn.setAttribute("aria-expanded", "false");
     });
@@ -1463,7 +1464,7 @@
     var models = providerCatalog(id).models || [];
     var enabledModels = models.filter(function (model) { return !modelDisabledInCfg(id, model.id); }).length;
 
-    ["btnAddWorkbuddy", "btnAddWorkbuddyAI", "btnAddMiniMax", "btnAddMiniMaxGlobal", "btnAddAIStudio", "btnAddOpenCodeGo", "btnShowSenseForm", "btnShowModelScopeForm"].forEach(function (buttonId) {
+    ["btnAddWorkbuddy", "btnAddWorkbuddyAI", "btnAddMiniMax", "btnAddMiniMaxGlobal", "btnAddAIStudio", "btnAddOpenCodeGo", "btnShowOpenCodeGoKeyForm", "btnShowSenseForm", "btnShowModelScopeForm"].forEach(function (buttonId) {
       var btn = $(buttonId);
       if (btn) btn.hidden = true;
     });
@@ -1475,6 +1476,7 @@
     }
     if (id === "aistudio2api" && $("btnAddAIStudio")) $("btnAddAIStudio").hidden = false;
     if (id === "opencode-go" && $("btnAddOpenCodeGo")) $("btnAddOpenCodeGo").hidden = false;
+    if (id === "opencode-go" && $("btnShowOpenCodeGoKeyForm")) $("btnShowOpenCodeGoKeyForm").hidden = false;
     if (id === "sensenova" && $("btnShowSenseForm")) $("btnShowSenseForm").hidden = false;
     if (id === "modelscope" && $("btnShowModelScopeForm")) $("btnShowModelScopeForm").hidden = false;
     var oauthBox = $("oauthFlow");
@@ -1905,6 +1907,36 @@
       if ($("btnShowModelScopeForm")) $("btnShowModelScopeForm").setAttribute("aria-expanded", "false");
       await reloadAfterAccountChange();
       var savedLabel = resp && (resp.label || resp.name) ? (resp.label || resp.name) : "ModelScope 凭证";
+      showBanner("ok", "已保存 " + savedLabel);
+    } catch (err) {
+      setBannerError(err);
+    } finally {
+      state.accountBusy = false;
+      setBusy(false);
+    }
+  }
+
+  async function submitOpenCodeGoKey(event) {
+    if (event) event.preventDefault();
+    if (state.accountBusy) return;
+    var keyInput = $("openCodeGoKey");
+    var apiKey = trim(keyInput ? keyInput.value : "");
+    if (!apiKey) {
+      showBanner("err", "请输入 OpenCode Go API Key");
+      return;
+    }
+    var payload = { api_key: apiKey };
+    var label = trim($("openCodeGoLabel") ? $("openCodeGoLabel").value : "");
+    if (label) payload.label = label;
+    state.accountBusy = true;
+    setBusy(true);
+    try {
+      var resp = await mgmtFetch(OPENCODE_GO_ACCOUNTS_PATH, { method: "POST", body: JSON.stringify(payload) });
+      if (keyInput) keyInput.value = "";
+      if ($("openCodeGoKeyPanel")) $("openCodeGoKeyPanel").hidden = true;
+      if ($("btnShowOpenCodeGoKeyForm")) $("btnShowOpenCodeGoKeyForm").setAttribute("aria-expanded", "false");
+      await reloadAfterAccountChange();
+      var savedLabel = resp && (resp.label || resp.name) ? (resp.label || resp.name) : "OpenCode Go 凭证";
       showBanner("ok", "已保存 " + savedLabel);
     } catch (err) {
       setBannerError(err);
@@ -4014,6 +4046,8 @@
     if (senseForm) senseForm.addEventListener("submit", submitSenseNovaKey);
     var modelScopeForm = $("modelScopeTokenForm");
     if (modelScopeForm) modelScopeForm.addEventListener("submit", submitModelScopeToken);
+    var openCodeGoForm = $("openCodeGoKeyForm");
+    if (openCodeGoForm) openCodeGoForm.addEventListener("submit", submitOpenCodeGoKey);
     var senseShow = $("btnShowSenseForm");
     if (senseShow) {
       senseShow.addEventListener("click", function () {
@@ -4036,6 +4070,17 @@
         if (!panel.hidden && $("modelScopeToken")) $("modelScopeToken").focus();
       });
     }
+    var openCodeGoShow = $("btnShowOpenCodeGoKeyForm");
+    if (openCodeGoShow) {
+      openCodeGoShow.addEventListener("click", function () {
+        var panel = $("openCodeGoKeyPanel");
+        if (!panel) return;
+        panel.hidden = !panel.hidden;
+        if (panel.hidden && $("openCodeGoKey")) $("openCodeGoKey").value = "";
+        openCodeGoShow.setAttribute("aria-expanded", panel.hidden ? "false" : "true");
+        if (!panel.hidden && $("openCodeGoKey")) $("openCodeGoKey").focus();
+      });
+    }
     var closeForms = document.querySelectorAll("[data-close-credential-form]");
     for (var c = 0; c < closeForms.length; c++) {
       closeForms[c].addEventListener("click", function (event) {
@@ -4044,8 +4089,10 @@
         if (panel) panel.hidden = true;
         if (panelId === "senseNovaKeyPanel" && $("senseKey")) $("senseKey").value = "";
         if (panelId === "modelScopeTokenPanel" && $("modelScopeToken")) $("modelScopeToken").value = "";
+        if (panelId === "openCodeGoKeyPanel" && $("openCodeGoKey")) $("openCodeGoKey").value = "";
         if (panelId === "senseNovaKeyPanel" && $("btnShowSenseForm")) $("btnShowSenseForm").setAttribute("aria-expanded", "false");
         if (panelId === "modelScopeTokenPanel" && $("btnShowModelScopeForm")) $("btnShowModelScopeForm").setAttribute("aria-expanded", "false");
+        if (panelId === "openCodeGoKeyPanel" && $("btnShowOpenCodeGoKeyForm")) $("btnShowOpenCodeGoKeyForm").setAttribute("aria-expanded", "false");
       });
     }
 

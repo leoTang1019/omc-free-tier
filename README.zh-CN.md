@@ -49,7 +49,7 @@ WorkBuddy 服务端自动化，无需独立进程，也无需桌面客户端。
 | SenseNova（公测免费） | `sensenova` | API Key 凭证文件（`"type": "sensenova"`） | `https://token.sensenova.cn/v1` |
 | ModelScope API-Inference | `modelscope` | API Key 凭证文件（`"type": "modelscope"`） | `https://api-inference.modelscope.cn/v1` |
 | OpenCode Zen Free | `opencode-zen-free` | 免密卡片 `opencode-zen-free`（首次轮询即完成） | `https://opencode.ai/inference/openai/v1` |
-| OpenCode Go | `opencode-go` | OAuth 卡片 `opencode-go`（设备码）或凭证 JSON | `https://opencode.ai/inference/go` |
+| OpenCode Go | `opencode-go` | OAuth 卡片 `opencode-go`（设备码）、控制台 API Key 表单或凭证 JSON | `https://opencode.ai/inference/go` |
 | Google AI Studio | `aistudio2api` | OAuth 卡片 `aistudio2api`（本机浏览器）或导入 AI Studio 凭证 JSON | `https://aistudio.google.com` |
 
 各服务共用同一个插件后端，但凭证、模型列表、并发限制和配额边界彼此隔离。
@@ -198,9 +198,16 @@ Completions 模型，在工具调用参数完整后才下发，并将共享每�
 OpenCode Go 通过 `opencode-go` 凭证 provider 接入 Go / Go Plus / Go Teams 订阅。
 `opencode-go` OAuth 卡片使用 OpenCode 设备码流程
 （`/console/auth/device/code` 与 `/auth/device/token`），也可导入
-`"type": "opencode-go"` 凭证；`opencode-go-oauth` 与 OpenCode CLI 原生凭证格式会作为
-别名兼容。Access token、refresh token 仅保存在 `StorageJSON` 中，同一凭证并发刷新会
-合并为单次交换，且不会复制到 metadata。
+`"type": "opencode-go"` 凭证，或在控制台点击 **填入 API Key** 直接粘贴 API Key；
+`opencode-go-oauth` 与 OpenCode CLI 原生凭证格式会作为别名兼容。OAuth 的
+Access token、refresh token 仅保存在 `StorageJSON` 中，同一凭证并发刷新会合并为单次
+交换，且不会复制到 metadata。
+
+API Key 账号通过
+`POST /v0/management/plugins/omc-free-tier/opencode-go/accounts` 保存，JSON 字段为
+`api_key` 与可选的 `label`。插件将其保存为私有 `"type": "opencode-go"` 凭证文件，
+以 `Authorization: Bearer <api_key>` 调用上游，密钥不会回显或写入 metadata；重复提交同一
+Key 会更新原凭证。API Key 凭证没有 refresh token，刷新时保持不变。
 
 模型发现读取 `/inference/go/v1/models`，过滤决策/向量模型并保留每个聊天模型的原生协议。
 执行时按实时 `api` 映射分别路由到 OpenAI Chat Completions、OpenAI Responses、
@@ -269,7 +276,7 @@ SenseNova API Key 凭证文件。
   `/v3/config` 目录变更摘要与仅含元数据的最近请求（不含提示词/回复，自测流量不计入）。
 - **供应商**：按供应商集中管理「凭证」和「配置」。凭证页支持 WorkBuddy、WorkBuddy AI、
   MiniMax Code 中国版/国际版、OpenCode Go 和 Google AI Studio 的 OAuth 添加流程，多次提交不同
-  SenseNova API Key 或 ModelScope 访问令牌，以及凭证启停、刷新和删除；OpenCode Zen
+  SenseNova API Key、ModelScope 访问令牌或 OpenCode Go API Key，以及凭证启停、刷新和删除；OpenCode Zen
   Free 免密凭证由 CPA 自身的插件卡片添加，控制台页没有对应按钮。配置页只显示当前
   供应商字段，并统一提供模型 ID / 名称的供应商标识开关。
 - **模型**：支持供应商标签、搜索、启用状态以及推理、图片、上下文、停用原因和测试结果

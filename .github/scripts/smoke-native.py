@@ -137,6 +137,7 @@ def smoke(library, version, descriptor):
             ("POST", f"/plugins/{PLUGIN_ID}/automation/run"),
             ("POST", f"/plugins/{PLUGIN_ID}/sensenova/accounts"),
             ("POST", f"/plugins/{PLUGIN_ID}/modelscope/accounts"),
+            ("POST", f"/plugins/{PLUGIN_ID}/opencode-go/accounts"),
             ("GET", f"/plugins/{PLUGIN_ID}/models"),
             ("POST", f"/plugins/{PLUGIN_ID}/models/test"),
             ("POST", f"/plugins/{PLUGIN_ID}/models/busy"),

@@ -37,6 +37,7 @@ type credential struct {
 	OrgID        string `json:"org_id,omitempty"`
 	OrgName      string `json:"org_name,omitempty"`
 	Plan         string `json:"plan,omitempty"`
+	Label        string `json:"label,omitempty"`
 }
 
 func normalizeProvider(value string) string {
@@ -86,6 +87,7 @@ func readCredential(raw []byte) (credential, error) {
 		OrgID:        firstMapString(fields, "org_id", "orgID", "project_id"),
 		OrgName:      firstMapString(fields, "org_name", "orgName"),
 		Plan:         normalizePlanTier(firstMapString(fields, "plan", "plan_type")),
+		Label:        firstMapString(fields, "label"),
 	}
 	if metadata, ok := fields["metadata"].(map[string]any); ok {
 		c.ConsoleURL = firstNonEmpty(c.ConsoleURL, firstMapString(metadata, "server"))
@@ -117,6 +119,9 @@ func (c credential) refreshable() bool {
 }
 
 func (c credential) label() string {
+	if label := strings.TrimSpace(c.Label); label != "" {
+		return label
+	}
 	email := strings.TrimSpace(c.Email)
 	org := strings.TrimSpace(c.OrgName)
 	switch {
@@ -126,9 +131,11 @@ func (c credential) label() string {
 		return email
 	case org != "":
 		return org
-	default:
-		return displayName
 	}
+	if key := strings.TrimSpace(c.APIKey); key != "" && strings.TrimSpace(c.AccessToken) == "" && len(key) > 4 {
+		return displayName + " · …" + key[len(key)-4:]
+	}
+	return displayName
 }
 
 func authForCredential(c credential, id, fileName string, now time.Time) pluginapi.AuthData {
@@ -138,7 +145,7 @@ func authForCredential(c credential, id, fileName string, now time.Time) plugina
 	}
 	if strings.TrimSpace(id) == "" {
 		if strings.TrimSpace(fileName) == "" {
-			identity := firstNonEmpty(c.AccountID, c.OrgID, c.Email, "account")
+			identity := firstNonEmpty(c.AccountID, c.OrgID, c.Email, c.Label, "account")
 			if c.Email != "" && c.OrgID != "" {
 				identity = c.Email + "-" + c.OrgID
 			}
@@ -288,6 +295,7 @@ func mergeCredentialStorage(original []byte, c credential) []byte {
 	setMapString(fields, "org_id", c.OrgID)
 	setMapString(fields, "org_name", c.OrgName)
 	setMapString(fields, "plan", c.Plan)
+	setMapString(fields, "label", c.Label)
 	if c.ExpiresAtMs > 0 {
 		fields["expires_at_ms"] = c.ExpiresAtMs
 		fields["expired"] = time.UnixMilli(c.ExpiresAtMs).UTC().Format(time.RFC3339)
